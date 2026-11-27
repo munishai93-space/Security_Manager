@@ -310,7 +310,24 @@ def audit() -> int:
     return 0
 
 
+def _check_deps() -> bool:
+    """Fail early with a plain message when the install step was skipped or failed."""
+    import importlib.util
+    needed = ["fastapi", "uvicorn", "httpx", "sqlalchemy", "alembic", "psycopg", "argon2",
+              "cryptography", "pydantic_settings"]
+    missing = [m for m in needed if importlib.util.find_spec(m) is None]
+    if missing:
+        print("ERROR: required Python packages are missing: " + ", ".join(missing))
+        print("Run this first (in the project folder), then try again:")
+        print("    pip install -e \".[dev]\"")
+        print("If you use a virtual environment, activate it first (cmd: .venv\\Scripts\\activate.bat).")
+        return False
+    return True
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd in ("setup", "serve", "demo", "reset", "audit") and not _check_deps():
+        sys.exit(1)
     sys.exit({"setup": setup, "serve": serve, "reset": reset, "audit": audit,
               "demo": lambda: demo("--lockout" in sys.argv)}.get(cmd, lambda: print(__doc__) or 2)())
