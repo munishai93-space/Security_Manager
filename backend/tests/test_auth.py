@@ -1,3 +1,4 @@
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -10,25 +11,24 @@ from app.audit.service import verify_chain
 from app.auth.passwords import hash_password, verify_password
 from app.auth.sessions import (IDLE_TIMEOUT, create_session, revoke_session,
                                validate_session)
-from app.db.models import AuditEvent, AppUser, UserSession
+from app.db.models import AppUser, AuditEvent, Device, UserSession
 from app.main import app
-from tests.conftest import APP_URL
+from tests.conftest import APP_URL, PROXY_SECRET
 
 PW = "Fake-Passw0rd-For-Tests!"  # fake, test only
 EMAIL = "tester@example.com"
 
 
-@pytest.fixture(autouse=True)
-def clean(migrated_db, admin_db):
-    for t in ("session", "login_throttle", "app_user"):
-        admin_db.execute(text(f"DELETE FROM {t}"))
-    admin_db.commit()
+FP = hashlib.sha256(b"fake-device-A").hexdigest()
 
 
 @pytest.fixture()
 def user(admin_db):
     u = AppUser(email=EMAIL, password_hash=hash_password(PW))
     admin_db.add(u)
+    admin_db.flush()
+    admin_db.add(Device(name="test laptop", owner_user_id=u.id, status="trusted",
+                        cert_fingerprint=FP))
     admin_db.commit()
     return u
 
@@ -42,7 +42,8 @@ def client(migrated_db):
             yield s
 
     app.dependency_overrides[get_db] = _db
-    yield TestClient(app, base_url="https://testserver")
+    yield TestClient(app, base_url="https://testserver",
+                     headers={"x-proxy-auth": PROXY_SECRET, "x-client-cert-fingerprint": FP})
     app.dependency_overrides.clear()
     engine.dispose()
 

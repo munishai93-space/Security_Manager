@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Iterator
 
-from fastapi import Cookie, Depends, HTTPException
+from fastapi import Cookie, Depends, HTTPException, Request
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.auth.sessions import validate_session
@@ -22,10 +22,13 @@ def get_db() -> Iterator[Session]:
 
 
 def current_user(
+    request: Request,
     token: str | None = Cookie(default=None, alias=COOKIE_NAME),
     db: Session = Depends(get_db),
 ) -> AppUser:
-    s = validate_session(db, token)
+    s = validate_session(db, token, device_id=getattr(request.state, "device_id", None))
+    if getattr(request.state, "device_id", None) is None:
+        s = None  # a device identity is always required
     user = db.get(AppUser, s.user_id) if s else None
     if s is None or user is None or user.status != "active":
         raise HTTPException(status_code=401, detail="Not authenticated")

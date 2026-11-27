@@ -18,13 +18,14 @@ class Settings(BaseSettings):
     database_url: str = ""
     kms_key_id: str = ""
     session_signing_key: str = ""
+    proxy_shared_secret: str = ""  # shared only with the reverse proxy
 
     @model_validator(mode="after")
     def require_prod_settings(self) -> "Settings":
         if self.app_env is AppEnv.production:
             missing = [
                 name
-                for name in ("database_url", "kms_key_id", "session_signing_key")
+                for name in ("database_url", "kms_key_id", "session_signing_key", "proxy_shared_secret")
                 if not getattr(self, name)
             ]
             if missing:

@@ -32,13 +32,16 @@ def create_session(db: Session, user_id: uuid.UUID, device_id: uuid.UUID | None 
     return token
 
 
-def validate_session(db: Session, token: str | None, now: datetime | None = None) -> UserSession | None:
+def validate_session(db: Session, token: str | None, now: datetime | None = None,
+                     device_id: uuid.UUID | None = None) -> UserSession | None:
     if not token or len(token) > 128:
         return None
     now = now or _now()
     s = db.execute(select(UserSession).where(UserSession.id == _hash(token))).scalar_one_or_none()
     if s is None or s.revoked_at is not None:
         return None
+    if device_id is not None and s.device_id != device_id:
+        return None  # session is bound to the device that created it
     if now >= s.expires_at or now - s.last_active_at >= IDLE_TIMEOUT:
         return None
     s.last_active_at = now

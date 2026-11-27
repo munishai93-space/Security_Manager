@@ -44,3 +44,24 @@ def admin_db(migrated_db):
         yield s
         s.rollback()
     engine.dispose()
+
+
+PROXY_SECRET = "test-only-fake-proxy-secret"
+
+
+@pytest.fixture(autouse=True)
+def _env_and_clean(request, monkeypatch):
+    """Point the app at the test DB, set the fake proxy secret, empty mutable tables."""
+    if not (APP_URL and MIG_URL):
+        yield
+        return
+    from app.api import deps
+    monkeypatch.setenv("DATABASE_URL", APP_URL)
+    monkeypatch.setenv("PROXY_SHARED_SECRET", PROXY_SECRET)
+    deps._factory.cache_clear()
+    admin = request.getfixturevalue("admin_db")
+    for t in ("session", "login_throttle", "device_enrollment", "device", "app_user"):
+        admin.execute(__import__("sqlalchemy").text(f"DELETE FROM {t}"))
+    admin.commit()
+    yield
+    deps._factory.cache_clear()

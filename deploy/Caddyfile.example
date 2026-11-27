@@ -1,0 +1,20 @@
+# Example only (not tested against a live server). Replace the hostname and paths.
+# The proxy is the ONLY public listener. It rejects any connection without a client
+# certificate signed by our device CA, then tells the app which device connected.
+# PROXY_SHARED_SECRET must be set in the proxy's environment AND the app's environment
+# (random, long, from your secret store; never committed).
+vault.example.com {
+	tls /etc/caddy/server.crt /etc/caddy/server.key {
+		client_auth {
+			mode require_and_verify
+			trust_pool file /etc/caddy/device-ca.crt   # CA *certificate* only, never its key
+		}
+	}
+
+	reverse_proxy 127.0.0.1:8000 {
+		header_up -X-Client-Cert-Fingerprint
+		header_up -X-Proxy-Auth
+		header_up X-Client-Cert-Fingerprint {http.request.tls.client.fingerprint}
+		header_up X-Proxy-Auth {env.PROXY_SHARED_SECRET}
+	}
+}

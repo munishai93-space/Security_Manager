@@ -56,9 +56,9 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
         if needs_rehash(user.password_hash):
             user.password_hash = hash_password(body.password)
         ratelimit.record_success(db, akey)
-        token = create_session(db, user.id, now=now)
+        token = create_session(db, user.id, device_id=request.state.device_id, now=now)
         record_event(db, action="login", result="success", user_id=user.id,
-                     source_ip=ip, user_agent=ua)
+                     device_id=request.state.device_id, source_ip=ip, user_agent=ua)
         db.commit()
     except HTTPException:
         raise
