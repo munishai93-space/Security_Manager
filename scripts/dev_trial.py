@@ -120,7 +120,16 @@ def _stand_in_proxy() -> None:
             headers = {k: v for k, v in self.headers.items() if k.lower() not in drop}
             headers.update({"host": self.headers.get("host", ""), "x-proxy-auth": PROXY_SECRET,
                             "x-client-cert-fingerprint": LAPTOP_FP})
-            r = client.request(self.command, self.path, content=body, headers=headers)
+            try:
+                r = client.request(self.command, self.path, content=body, headers=headers)
+            except httpx.TransportError:
+                msg = b"The app is not running on port 8000. Check the first error in the window running 'serve'."
+                self.send_response(502)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(msg)))
+                self.end_headers()
+                self.wfile.write(msg)
+                return
             self.send_response(r.status_code)
             for k, v in r.headers.multi_items():
                 if k.lower() not in ("content-length", "transfer-encoding", "connection", "content-encoding"):
@@ -141,6 +150,24 @@ def serve() -> int:
     _env()
     app = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--app-dir",
                             str(ROOT / "backend"), "--host", "127.0.0.1", "--port", "8000"])
+    import time
+    import httpx
+    for _ in range(60):  # wait up to ~30 s for the app to answer
+        if app.poll() is not None:
+            print("\nERROR: the app exited during startup (exit code %s)." % app.returncode)
+            print("Read the error printed just above this message; that is the real cause.")
+            print("Common causes: port 8000 is already in use (close other copies of this helper), setup was not run, PostgreSQL is not running, or the pip install did not finish.")
+            return 1
+        try:
+            if httpx.get(f"{BASE}/health", timeout=1).status_code == 200:
+                break
+        except httpx.TransportError:
+            pass
+        time.sleep(0.5)
+    else:
+        print("ERROR: the app did not become ready in 30 seconds.")
+        app.terminate()
+        return 1
     print("App on http://127.0.0.1:8000 (API, device headers required)")
     print("Browser stand-in proxy: open  http://127.0.0.1:8080/   (Ctrl+C to stop both)")
     print(f"Sign in with {EMAIL} / {PASSWORD}   (fake, trial only)")
