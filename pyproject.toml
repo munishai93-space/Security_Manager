@@ -1,0 +1,22 @@
+[project]
+name = "security-manager"
+version = "0.0.1"
+description = "Security-first VM and credentials manager"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi==0.165.0",
+  "uvicorn==0.54.0",
+  "pydantic-settings==2.16.3",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==9.2.0",
+  "httpx==0.29.0",
+  "pip-audit==2.7.3",
+  "bandit==1.9.4",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+pythonpath = ["backend"]

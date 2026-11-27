@@ -1,0 +1,8 @@
+title = "Security Manager gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Placeholder example config"
+paths = ['''\.env\.example$''']
