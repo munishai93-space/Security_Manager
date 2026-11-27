@@ -5,12 +5,30 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-fake-admin
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: ci-only-fake-admin
+      SM_MIGRATOR_PASSWORD: ci-only-fake-migrator
+      SM_APP_PASSWORD: ci-only-fake-app
+      TEST_DATABASE_URL: postgresql+psycopg://sm_app:ci-only-fake-app@localhost/security_manager_test
+      TEST_MIGRATION_DATABASE_URL: postgresql+psycopg://sm_migrator:ci-only-fake-migrator@localhost/security_manager_test
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -e ".[dev]"
+      - run: scripts/dev_db_setup.sh
       - run: pytest
       - run: bandit -r backend/app
       - run: pip-audit --skip-editable
