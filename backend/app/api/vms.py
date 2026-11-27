@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user, get_db
+from app.core.clientip import client_ip
 from app.audit.service import AuditError, record_event
 from app.core.logging import redact
 from app.db.models import AppUser, Vm
@@ -103,7 +104,7 @@ def _out(vm: Vm) -> dict:
 def _audit(db, request, user, action, vm_id) -> None:
     record_event(db, action=action, result="success", user_id=user.id,
                  device_id=request.state.device_id, resource_type="vm", resource_id=str(vm_id),
-                 source_ip=request.client.host if request.client else None)
+                 source_ip=client_ip(request))
 
 
 def _commit_or_fail(db: Session) -> None:

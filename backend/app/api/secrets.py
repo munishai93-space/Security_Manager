@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import current_session, current_user, get_db
 from app.api.vms import _NAME, Env
+from app.core.clientip import client_ip
 from app.audit.service import AuditError, record_event
 from app.db.models import AppUser, AuditEvent, Secret
 from app.vault import crypto, service
@@ -89,7 +90,7 @@ def _audit(db, request, user, action, secret_id, result="success") -> None:
     record_event(db, action=action, result=result, user_id=user.id,
                  device_id=request.state.device_id, resource_type="secret",
                  resource_id=str(secret_id),
-                 source_ip=request.client.host if request.client else None)
+                 source_ip=client_ip(request))
 
 
 def _found(x):
@@ -227,7 +228,7 @@ def reveal(secret_id: uuid.UUID, request: Request, ctx=Depends(current_session),
     dependencies; here: step-up -> rate limit -> audit(attempt) -> decrypt -> audit(result)."""
     session, user = ctx
     now = datetime.now(timezone.utc)
-    ip = request.client.host if request.client else None
+    ip = client_ip(request)
 
     def deny(status: int, detail: str):
         try:

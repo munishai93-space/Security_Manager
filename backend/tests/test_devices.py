@@ -216,3 +216,35 @@ def test_denials_and_enrollment_are_audited_without_secrets(world, admin_db, db)
         ("device_access", "denied"), ("device_enroll", "success")}
     dump = " ".join(str(vars(r)) for r in rows)
     assert code not in dump and PROXY_SECRET not in dump
+
+
+# ---- client IP comes from the authenticated proxy, not the socket ---------------------------
+def test_forwarded_ip_used_for_audit_and_throttle(world, db):
+    c = make_client(FP_A)
+    c.headers["x-forwarded-for"] = "203.0.113.7, 10.0.0.1"
+    c.post("/auth/login", json={"email": EMAIL, "password": "wrong-password-xx"})
+    row = db.execute(select(AuditEvent).where(AuditEvent.action == "login")
+                     .order_by(AuditEvent.id.desc()).limit(1)).scalar_one()
+    assert row.source_ip == "203.0.113.7"
+    from app.db.models import LoginThrottle
+    keys = {t.key for t in db.execute(select(LoginThrottle)).scalars()}
+    assert "ip:203.0.113.7" in keys and "ip:testclient" not in keys
+
+
+@pytest.mark.parametrize("bad", ["not-an-ip", "999.1.1.1", "' OR 1=1", ""])
+def test_malformed_forwarded_header_ignored(world, db, bad):
+    c = make_client(FP_A)
+    c.headers["x-forwarded-for"] = bad
+    c.post("/auth/login", json={"email": EMAIL, "password": "wrong-password-xx"})
+    row = db.execute(select(AuditEvent).where(AuditEvent.action == "login")
+                     .order_by(AuditEvent.id.desc()).limit(1)).scalar_one()
+    assert row.source_ip == "testclient"  # fell back to the socket peer
+
+
+def test_forwarded_header_ignored_without_proxy_secret(world, db):
+    c = make_client(FP_A, secret="wrong")
+    c.headers["x-forwarded-for"] = "203.0.113.7"
+    assert c.get("/auth/me").status_code == 403
+    row = db.execute(select(AuditEvent).where(AuditEvent.action == "device_access")
+                     .order_by(AuditEvent.id.desc()).limit(1)).scalar_one()
+    assert row.source_ip == "testclient"  # spoofed header not trusted

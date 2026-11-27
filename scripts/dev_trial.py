@@ -1,7 +1,7 @@
 """LOCAL TRIAL HELPER. Fake values only, localhost only. Never use against real data.
 
-    python scripts/dev_trial.py setup     # create trial DB/roles, migrate, add fake user + device
-    python scripts/dev_trial.py serve     # run the app on http://127.0.0.1:8000
+    python scripts/dev_trial.py setup     # create trial DB/roles/key, migrate, add fake user + device
+    python scripts/dev_trial.py serve     # run the app (+ browser stand-in proxy) -> http://127.0.0.1:8080
     python scripts/dev_trial.py demo      # walk through the security rules against the running app
     python scripts/dev_trial.py demo --lockout   # also trigger the failed-login lockout
     python scripts/dev_trial.py audit     # show the latest audit events
@@ -33,7 +33,22 @@ STRANGER_FP = hashlib.sha256(b"trial-stranger").hexdigest()
 BASE = "http://127.0.0.1:8000"
 
 
+KEYRING = ROOT / ".trial_keys"  # git-ignored, trial-only key
+
+
+def _ensure_trial_key() -> None:
+    import base64
+    KEYRING.mkdir(exist_ok=True)
+    key = KEYRING / "trial.key"
+    if not key.exists():
+        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(base64.b64encode(os.urandom(32)).decode())
+
+
 def _env() -> None:
+    os.environ["KEYRING_DIR"] = str(KEYRING)
+    os.environ["ACTIVE_KEY_ID"] = "trial"
     os.environ["DATABASE_URL"] = APP_URL
     os.environ["MIGRATION_DATABASE_URL"] = MIG_URL
     os.environ["APP_DB_ROLE"] = APP_ROLE
@@ -47,6 +62,7 @@ def setup() -> int:
     from psycopg import sql
 
     _env()
+    _ensure_trial_key()
     admin = psycopg.connect(host="localhost", dbname="postgres",
                             user=os.environ.get("PGUSER", "postgres"), autocommit=True)
     with admin.cursor() as cur:
@@ -87,11 +103,54 @@ def setup() -> int:
     return 0
 
 
+def _stand_in_proxy() -> None:
+    """TRIAL ONLY. Plays the part of the real reverse proxy for a browser: forwards
+    http://127.0.0.1:8080 to the app and adds the trusted-device headers."""
+    import http.server
+    import httpx
+
+    drop = {"host", "content-length", "connection", "x-proxy-auth", "x-client-cert-fingerprint",
+            "accept-encoding"}
+    client = httpx.Client(base_url=BASE, timeout=30)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _forward(self):
+            n = int(self.headers.get("content-length") or 0)
+            body = self.rfile.read(n) if n else None
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in drop}
+            headers.update({"host": self.headers.get("host", ""), "x-proxy-auth": PROXY_SECRET,
+                            "x-client-cert-fingerprint": LAPTOP_FP})
+            r = client.request(self.command, self.path, content=body, headers=headers)
+            self.send_response(r.status_code)
+            for k, v in r.headers.multi_items():
+                if k.lower() not in ("content-length", "transfer-encoding", "connection", "content-encoding"):
+                    self.send_header(k, v)
+            self.send_header("Content-Length", str(len(r.content)))
+            self.end_headers()
+            self.wfile.write(r.content)
+
+        do_GET = do_POST = do_PATCH = do_DELETE = _forward
+
+        def log_message(self, *args):  # keep the console quiet
+            pass
+
+    http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
+
+
 def serve() -> int:
     _env()
-    print(f"Serving on {BASE}  (Ctrl+C to stop)")
-    return subprocess.call([sys.executable, "-m", "uvicorn", "app.main:app", "--app-dir",
+    app = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--app-dir",
                             str(ROOT / "backend"), "--host", "127.0.0.1", "--port", "8000"])
+    print("App on http://127.0.0.1:8000 (API, device headers required)")
+    print("Browser stand-in proxy: open  http://127.0.0.1:8080/   (Ctrl+C to stop both)")
+    print(f"Sign in with {EMAIL} / {PASSWORD}   (fake, trial only)")
+    try:
+        _stand_in_proxy()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app.terminate()
+    return 0
 
 
 def demo(lockout: bool) -> int:
@@ -156,8 +215,37 @@ def demo(lockout: bool) -> int:
         check("new device can now log in", c.post("/auth/login", headers=hdr(new_fp),
               json={"email": EMAIL, "password": PASSWORD}).status_code, 200)
 
+        print("4. VMs, secrets and the reveal flow (new device session)")
+        nh = hdr(new_fp)
+        lr = c.post("/auth/login", headers=nh, json={"email": EMAIL, "password": PASSWORD})
+        nck = {**nh, "cookie": f"sm_session={lr.cookies.get('sm_session') or lr.headers['set-cookie'].split('sm_session=')[1].split(';')[0]}"}
+        name = f"trial-{uuid.uuid4().hex[:6]}"
+        vm = c.post("/vms", headers=nck, json={"name": name, "hostname": "trial.example.internal",
+                    "ip_address": "10.1.0.5", "environment": "development"})
+        check("add a VM", vm.status_code, 201)
+        vid = vm.json()["id"]
+        check("change its IP", c.patch(f"/vms/{vid}", headers=nck, json={"ip_address": "10.1.0.9",
+              "ip_change_reason": "trial move"}).status_code, 200)
+        hist = c.get(f"/vms/{vid}/ip-history", headers=nck).json()
+        check("IP history has both entries", len(hist), 2, f"{hist[0]['new_ip']} -> {hist[1]['new_ip']}")
+        check("notes that look like a password are refused", c.post("/vms", headers=nck, json={
+              "name": name + "x", "hostname": "x.example", "ip_address": "10.1.0.6", "environment": "test",
+              "notes": "password=hunter2-fake"}).status_code, 422)
+        fake = "TRIAL-FAKE-SECRET-VALUE"
+        sec = c.post("/secrets", headers=nck, json={"name": name, "type": "password", "environment": "development",
+                     "vm_id": vid, "value": fake})
+        check("store a secret (encrypted)", sec.status_code, 201)
+        sid = sec.json()["id"]
+        print("  the API response contains the value:", fake in sec.text, "(must be False)")
+        check("reveal WITHOUT password re-check", c.post(f"/secrets/{sid}/reveal", headers=nck).status_code, 403, "step-up required")
+        check("step-up with wrong password", c.post("/auth/step-up", headers=nck, json={"password": "wrong-pw-123456"}).status_code, 401)
+        check("step-up with the right password", c.post("/auth/step-up", headers=nck, json={"password": PASSWORD}).status_code, 200)
+        rv = c.post(f"/secrets/{sid}/reveal", headers=nck)
+        check("reveal now works", rv.status_code, 200, "value matches" if rv.json().get("value") == fake else "VALUE DIFFERS")
+        check("delete the VM while it still has a secret", c.delete(f"/vms/{vid}", headers=nck).status_code, 409)
+
         if lockout:
-            print("4. Lockout")
+            print("5. Lockout")
             for _ in range(5):
                 c.post("/auth/login", headers=h, json={"email": EMAIL, "password": "wrong-password-2"})
             r = c.post("/auth/login", headers=h, json={"email": EMAIL, "password": PASSWORD})

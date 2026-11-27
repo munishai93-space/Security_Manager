@@ -1,7 +1,7 @@
 # Local trial guide (Windows, PowerShell)
 
-Try the app on your own computer, with **fake data only**. There are no web screens yet:
-you drive the API through a helper script that shows each security rule working.
+Try the app on your own computer, with **fake data only**. You can use the real screens in a browser
+(through a small stand-in for the proxy) and run a scripted demo of the security rules.
 *Written for Windows; the helper was tested on Linux only. Tell us if a step fails.*
 
 ## 1. Install once
@@ -33,6 +33,10 @@ This creates a separate `security_manager_trial` database, two limited roles, on
 ```powershell
 python scripts/dev_trial.py serve
 ```
+Then open **http://127.0.0.1:8080/** in your browser and sign in with the fake login printed in the window
+(`trial@example.com` / `Trial-Fake-Passw0rd!`). The helper plays the part of the real proxy and adds the
+trusted-device headers for you. Try: add a VM, change its IP, add a secret, click Reveal (it asks for your password and
+hides the value after 30 s), open the Audit log.
 
 ## 5. Watch the rules work (window 2)
 Open a second PowerShell, `cd` into the folder, activate `.venv` again, then:
@@ -60,9 +64,9 @@ These need a `*_test` database created with the roles in `scripts/dev_db_setup.s
 
 ## What this does NOT cover yet
 - Real device certificates: the helper plays the part of the proxy by adding the two headers
-  (`X-Proxy-Auth`, `X-Client-Cert-Fingerprint`). The real proxy, the CA and the Windows TPM
+  (`X-Proxy-Auth`, `X-Client-Cert-Fingerprint`) and a throwaway encryption key in `.trial_keys/` (git-ignored). The real proxy, the CA and the Windows TPM
   scripts are in `deploy/` and `scripts/windows/` and still need a real-server test.
-- VM and secret management: Phases 4 and 5.
+- Anything on a real server (proxy, certificates, systemd): see `docs/DEPLOYMENT.md`.
 
 ## Safety
 Trial values are fake and public on purpose. Never reuse these passwords or store real

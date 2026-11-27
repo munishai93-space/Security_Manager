@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user, get_db
+from app.core.clientip import client_ip
 from app.audit.service import AuditError, record_event
 from app.auth import ratelimit
 from app.db.models import AppUser
@@ -23,7 +24,7 @@ class RevokeRequest(BaseModel):
 
 
 def _ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    return client_ip(request)
 
 
 @router.post("/enroll")

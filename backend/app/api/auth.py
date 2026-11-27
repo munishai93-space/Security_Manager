@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import COOKIE_NAME, current_session, current_user, get_db
+from app.core.clientip import client_ip
 from app.audit.service import AuditError, record_event
 from app.auth import ratelimit
 from app.auth.passwords import needs_rehash, hash_password, verify_password
@@ -23,7 +24,7 @@ class LoginRequest(BaseModel):
 
 
 def _ctx(request: Request) -> tuple[str, str]:
-    ip = request.client.host if request.client else "unknown"
+    ip = client_ip(request)
     ua = request.headers.get("user-agent", "")[:256]
     if redact(ua) != ua:
         ua = "[omitted]"

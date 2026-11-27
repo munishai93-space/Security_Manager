@@ -27,3 +27,4 @@ backups/
 *.csr
 *.cer
 *.pfx
+.trial_keys/

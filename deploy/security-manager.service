@@ -1,0 +1,21 @@
+# Example systemd unit (NOT tested on a live server; review before use).
+# Runs the app as an unprivileged user, bound to localhost only. The proxy is the only public listener.
+[Unit]
+Description=Security Manager (app)
+After=network.target postgresql.service
+
+[Service]
+User=smapp
+Group=smapp
+WorkingDirectory=/opt/security-manager
+EnvironmentFile=/etc/security-manager/app.env
+ExecStart=/opt/security-manager/.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --no-server-header
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/opt/security-manager /etc/security-manager
+
+[Install]
+WantedBy=multi-user.target
