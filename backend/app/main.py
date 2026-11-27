@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from app.api.auth import router as auth_router
 from app.api.deps import _factory
 from app.api.devices import router as devices_router
+from app.api.secrets import router as secrets_router
 from app.api.vms import router as vms_router
 from app.audit.service import AuditError, record_event
 from app.core.config import get_settings
@@ -20,6 +21,7 @@ app = FastAPI(title="Security Manager", docs_url=None, redoc_url=None, openapi_u
 app.include_router(auth_router)
 app.include_router(devices_router)
 app.include_router(vms_router)
+app.include_router(secrets_router)
 
 @app.exception_handler(RequestValidationError)
 async def _validation_error(request: Request, exc: RequestValidationError):

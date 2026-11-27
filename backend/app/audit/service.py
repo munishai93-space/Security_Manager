@@ -17,7 +17,7 @@ from app.db.models import AuditEvent
 
 GENESIS_HASH = "0" * 64
 _ADVISORY_LOCK_KEY = 704_001  # serializes writers so the chain stays linear
-_ALLOWED_RESULTS = {"success", "failure", "denied"}
+_ALLOWED_RESULTS = {"success", "failure", "denied", "attempt"}
 _MAX_LEN = {"action": 64, "resource_type": 64, "resource_id": 128,
             "source_ip": 45, "user_agent": 256}
 

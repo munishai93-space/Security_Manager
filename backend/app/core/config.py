@@ -16,18 +16,23 @@ class Settings(BaseSettings):
 
     app_env: AppEnv = AppEnv.development
     database_url: str = ""
-    kms_key_id: str = ""
     session_signing_key: str = ""
     proxy_shared_secret: str = ""  # shared only with the reverse proxy
+    # Key management (see docs/SECURITY_DECISIONS.md): "file" keyring or "transit" (OpenBao/Vault)
+    key_provider: str = "file"
+    keyring_dir: str = ""        # file provider: directory of <key_id>.key files (mode 600)
+    active_key_id: str = ""      # file provider: key used for new wraps
+    transit_url: str = ""        # transit provider: https://... (http only for localhost)
+    transit_key_name: str = ""
+    transit_token: str = ""      # injected from the environment / secret store, never committed
 
     @model_validator(mode="after")
     def require_prod_settings(self) -> "Settings":
         if self.app_env is AppEnv.production:
-            missing = [
-                name
-                for name in ("database_url", "kms_key_id", "session_signing_key", "proxy_shared_secret")
-                if not getattr(self, name)
-            ]
+            required = ["database_url", "session_signing_key", "proxy_shared_secret"]
+            required += (["transit_url", "transit_key_name", "transit_token"]
+                         if self.key_provider == "transit" else ["keyring_dir", "active_key_id"])
+            missing = [name for name in required if not getattr(self, name)]
             if missing:
                 # Report names only, never values.
                 raise ValueError(f"Missing required production settings: {missing}")

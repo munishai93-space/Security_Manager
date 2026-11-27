@@ -2,7 +2,8 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, String, Text, func, text
+from sqlalchemy import (BigInteger, Boolean, DateTime, ForeignKey, LargeBinary, String, Text,
+                        func, text)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -128,3 +129,41 @@ class VmIpHistory(Base):
     changed_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     context: Mapped[str] = mapped_column(String(200))
+
+
+class Secret(Base):
+    """Secret METADATA only. Values live encrypted in SecretVersion."""
+    __tablename__ = "secret"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), **_uuid_pk)
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    type: Mapped[str] = mapped_column(String(24))
+    vm_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("vm.id"), nullable=True, index=True)
+    environment: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), default="active")  # active|revoked
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rotation_interval_days: Mapped[int | None] = mapped_column(nullable=True)
+    current_version: Mapped[int] = mapped_column(default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SecretVersion(Base):
+    """Encrypted value. ciphertext/nonce are immutable (DB trigger); wrapped_dek/key_id may be
+    re-wrapped during key rotation; revoked_at may be set."""
+    __tablename__ = "secret_version"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), **_uuid_pk)
+    secret_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("secret.id"), index=True)
+    version: Mapped[int] = mapped_column()
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+    nonce: Mapped[bytes] = mapped_column(LargeBinary)
+    wrapped_dek: Mapped[bytes] = mapped_column(LargeBinary)
+    key_id: Mapped[str] = mapped_column(String(64))
+    algorithm: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

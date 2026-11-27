@@ -213,6 +213,10 @@ def enable(vm_id: uuid.UUID, request: Request, user: AppUser = Depends(current_u
 @router.delete("/{vm_id}")
 def delete(vm_id: uuid.UUID, request: Request, user: AppUser = Depends(current_user),
            db: Session = Depends(get_db)):
+    from app.vault.service import has_live_secrets
+    if service.get_vm(db, user.id, vm_id) is not None and has_live_secrets(db, user.id, vm_id):
+        raise HTTPException(409, "VM still has secrets attached")
+
     def go():
         vm = _found(service.soft_delete(db, user.id, vm_id))
         _audit(db, request, user, "vm_delete", vm.id)

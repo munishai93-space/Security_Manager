@@ -5,13 +5,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import COOKIE_NAME, current_user, get_db
+from app.api.deps import COOKIE_NAME, current_session, current_user, get_db
 from app.audit.service import AuditError, record_event
 from app.auth import ratelimit
 from app.auth.passwords import needs_rehash, hash_password, verify_password
 from app.auth.sessions import ABSOLUTE_TIMEOUT, create_session, revoke_session
 from app.core.logging import redact
-from app.db.models import AppUser
+from app.db.models import AppUser, UserSession
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 INVALID = HTTPException(status_code=401, detail="Invalid credentials")
@@ -90,3 +90,40 @@ def logout(request: Request, response: Response, user: AppUser = Depends(current
 @router.get("/me")
 def me(user: AppUser = Depends(current_user)):
     return {"email": user.email}
+
+
+class StepUpRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+
+
+@router.post("/step-up")
+def step_up(body: StepUpRequest, request: Request,
+            ctx=Depends(current_session), db: Session = Depends(get_db)):
+    """Re-verify the password before sensitive actions (secret reveal)."""
+    session, user = ctx
+    now = datetime.now(timezone.utc)
+    ip, ua = _ctx(request)
+    akey = ratelimit.account_key(user.email)
+    try:
+        wait = ratelimit.locked_seconds(db, [akey], now)
+        if wait:
+            record_event(db, action="step_up", result="denied", user_id=user.id,
+                         device_id=request.state.device_id, source_ip=ip, user_agent=ua)
+            db.commit()
+            raise HTTPException(429, "Too many attempts", headers={"Retry-After": str(wait)})
+        if not verify_password(user.password_hash, body.password):
+            ratelimit.record_failure(db, akey, now, ratelimit.ACCOUNT_THRESHOLD)
+            record_event(db, action="step_up", result="failure", user_id=user.id,
+                         device_id=request.state.device_id, source_ip=ip, user_agent=ua)
+            db.commit()
+            raise INVALID
+        db.get(UserSession, session.id).step_up_at = now
+        record_event(db, action="step_up", result="success", user_id=user.id,
+                     device_id=request.state.device_id, source_ip=ip, user_agent=ua)
+        db.commit()
+    except HTTPException:
+        raise
+    except AuditError:
+        db.rollback()
+        raise HTTPException(500, "Internal error")
+    return {"status": "ok"}

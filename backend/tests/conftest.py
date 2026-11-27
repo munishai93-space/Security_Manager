@@ -62,10 +62,12 @@ def _env_and_clean(request, monkeypatch):
     admin = request.getfixturevalue("admin_db")
     text = __import__("sqlalchemy").text
     admin.execute(text("ALTER TABLE vm_ip_history DISABLE TRIGGER vm_ip_history_append_only"))
-    for t in ("vm_ip_history", "vm", "session", "login_throttle", "device_enrollment",
+    admin.execute(text("ALTER TABLE secret_version DISABLE TRIGGER secret_version_immutable"))
+    for t in ("secret_version", "secret", "vm_ip_history", "vm", "session", "login_throttle", "device_enrollment",
               "device", "app_user"):
         admin.execute(text(f"DELETE FROM {t}"))
     admin.execute(text("ALTER TABLE vm_ip_history ENABLE TRIGGER vm_ip_history_append_only"))
+    admin.execute(text("ALTER TABLE secret_version ENABLE TRIGGER secret_version_immutable"))
     admin.commit()
     yield
     deps._factory.cache_clear()
