@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Enroll this device</title>
+  <link rel="stylesheet" href="/ui/styles.css">
+</head>
+<body>
+  <main class="card narrow" id="enroll">
+    <h1>Enroll this device</h1>
+    <p>Enter the one-time code created on the server (valid for 15 minutes).</p>
+    <form id="enroll-form" autocomplete="off">
+      <label for="code">Enrollment code</label>
+      <input id="code" name="code" type="password" autocomplete="off" required minlength="16" maxlength="64">
+      <button type="submit">Enroll</button>
+    </form>
+    <p id="enroll-msg" role="status"></p>
+  </main>
+  <script src="/ui/enroll.js"></script>
+</body>
+</html>
