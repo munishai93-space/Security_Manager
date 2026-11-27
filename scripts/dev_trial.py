@@ -24,8 +24,9 @@ sys.path.insert(0, str(ROOT / "backend"))
 DB = "security_manager_trial"
 MIG_ROLE, APP_ROLE = "sm_trial_migrator", "sm_trial_app"
 MIG_PW, APP_PW = "trial-fake-migrator-pw", "trial-fake-app-pw"
-MIG_URL = f"postgresql+psycopg://{MIG_ROLE}:{MIG_PW}@localhost/{DB}"
-APP_URL = f"postgresql+psycopg://{APP_ROLE}:{APP_PW}@localhost/{DB}"
+PGHOST, PGPORT = "127.0.0.1", os.environ.get("PGPORT", "5432")
+MIG_URL = f"postgresql+psycopg://{MIG_ROLE}:{MIG_PW}@{PGHOST}:{PGPORT}/{DB}?connect_timeout=10"
+APP_URL = f"postgresql+psycopg://{APP_ROLE}:{APP_PW}@{PGHOST}:{PGPORT}/{DB}?connect_timeout=10"
 PROXY_SECRET = "trial-only-fake-proxy-secret"
 EMAIL, PASSWORD = "trial@example.com", "Trial-Fake-Passw0rd!"
 LAPTOP_FP = hashlib.sha256(b"trial-laptop").hexdigest()
@@ -55,6 +56,19 @@ def _env() -> None:
     os.environ["PROXY_SHARED_SECRET"] = PROXY_SECRET
 
 
+def _say(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def _db_help(e: Exception) -> int:
+    _say("\nERROR: could not talk to PostgreSQL at %s port %s." % (PGHOST, PGPORT))
+    _say("  - Is the PostgreSQL service running? (Windows Services -> postgresql-x64-16 -> Running)")
+    _say("  - Is the admin password right?  In cmd:  set PGPASSWORD=your-password")
+    _say("  - Different port? In cmd:  set PGPORT=5433   (check with:  netstat -ano | findstr LISTENING | findstr 543)")
+    _say("  - Technical detail: " + type(e).__name__ + ": " + str(e).strip().splitlines()[0][:200])
+    return 1
+
+
 def setup() -> int:
     import psycopg
     from alembic import command
@@ -63,27 +77,38 @@ def setup() -> int:
 
     _env()
     _ensure_trial_key()
-    admin = psycopg.connect(host="localhost", dbname="postgres",
-                            user=os.environ.get("PGUSER", "postgres"), autocommit=True)
-    with admin.cursor() as cur:
-        for role, pw, extra in ((MIG_ROLE, MIG_PW, ""), (APP_ROLE, APP_PW,
-                                " NOSUPERUSER NOCREATEDB NOCREATEROLE")):
-            cur.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,))
+    admin_user = os.environ.get("PGUSER", "postgres")
+    try:
+        _say(f"1/4 Connecting to PostgreSQL as '{admin_user}' on {PGHOST}:{PGPORT} (gives up after 10 s)...")
+        admin = psycopg.connect(host=PGHOST, port=PGPORT, dbname="postgres", user=admin_user,
+                                autocommit=True, connect_timeout=10)
+        _say("2/4 Creating the trial roles and database...")
+        with admin.cursor() as cur:
+            for role, pw, extra in ((MIG_ROLE, MIG_PW, ""), (APP_ROLE, APP_PW,
+                                    " NOSUPERUSER NOCREATEDB NOCREATEROLE")):
+                cur.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,))
+                if not cur.fetchone():
+                    cur.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}" + extra)
+                                .format(sql.Identifier(role), sql.Literal(pw)))
+            cur.execute("SELECT 1 FROM pg_database WHERE datname=%s", (DB,))
             if not cur.fetchone():
-                cur.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}" + extra)
-                            .format(sql.Identifier(role), sql.Literal(pw)))
-        cur.execute("SELECT 1 FROM pg_database WHERE datname=%s", (DB,))
-        if not cur.fetchone():
-            cur.execute(sql.SQL("CREATE DATABASE {} OWNER {}")
-                        .format(sql.Identifier(DB), sql.Identifier(MIG_ROLE)))
-    admin.close()
-    with psycopg.connect(host="localhost", dbname=DB, user=os.environ.get("PGUSER", "postgres"),
-                         autocommit=True) as c:
-        c.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
-        c.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(sql.Identifier(APP_ROLE)))
-        c.execute(sql.SQL("GRANT ALL ON SCHEMA public TO {}").format(sql.Identifier(MIG_ROLE)))
-    command.upgrade(Config(str(ROOT / "backend" / "alembic.ini")), "head")
+                cur.execute(sql.SQL("CREATE DATABASE {} OWNER {}")
+                            .format(sql.Identifier(DB), sql.Identifier(MIG_ROLE)))
+        admin.close()
+        with psycopg.connect(host=PGHOST, port=PGPORT, dbname=DB, user=admin_user,
+                             autocommit=True, connect_timeout=10) as c:
+            c.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
+            c.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(sql.Identifier(APP_ROLE)))
+            c.execute(sql.SQL("GRANT ALL ON SCHEMA public TO {}").format(sql.Identifier(MIG_ROLE)))
+        _say("3/4 Creating the tables (migrations)...")
+        command.upgrade(Config(str(ROOT / "backend" / "alembic.ini")), "head")
+    except Exception as e:  # connection/authentication problems
+        if isinstance(e, (psycopg.OperationalError, psycopg.errors.Error)) or \
+                type(e).__name__ in ("OperationalError", "ProgrammingError"):
+            return _db_help(e)
+        raise
 
+    _say("4/4 Creating the fake user and trusted device (password hashing takes a few seconds)...")
     from sqlalchemy import select
     from app.auth.passwords import hash_password
     from app.db.models import AppUser, Device
@@ -98,8 +123,8 @@ def setup() -> int:
             db.add(Device(name="trial laptop", owner_user_id=user.id, status="trusted",
                           cert_fingerprint=LAPTOP_FP))
         db.commit()
-    print("Setup done. Fake login:", EMAIL, "/", PASSWORD)
-    print("Next: python scripts/dev_trial.py serve   (then, in a 2nd window: ... demo)")
+    _say("Setup done. Fake login: " + EMAIL + " / " + PASSWORD)
+    _say("Next: python scripts/dev_trial.py serve   (then open http://127.0.0.1:8080/)")
     return 0
 
 
