@@ -60,8 +60,12 @@ def _env_and_clean(request, monkeypatch):
     monkeypatch.setenv("PROXY_SHARED_SECRET", PROXY_SECRET)
     deps._factory.cache_clear()
     admin = request.getfixturevalue("admin_db")
-    for t in ("session", "login_throttle", "device_enrollment", "device", "app_user"):
-        admin.execute(__import__("sqlalchemy").text(f"DELETE FROM {t}"))
+    text = __import__("sqlalchemy").text
+    admin.execute(text("ALTER TABLE vm_ip_history DISABLE TRIGGER vm_ip_history_append_only"))
+    for t in ("vm_ip_history", "vm", "session", "login_throttle", "device_enrollment",
+              "device", "app_user"):
+        admin.execute(text(f"DELETE FROM {t}"))
+    admin.execute(text("ALTER TABLE vm_ip_history ENABLE TRIGGER vm_ip_history_append_only"))
     admin.commit()
     yield
     deps._factory.cache_clear()

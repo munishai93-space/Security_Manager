@@ -1,11 +1,13 @@
 import logging
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
 from app.api.deps import _factory
 from app.api.devices import router as devices_router
+from app.api.vms import router as vms_router
 from app.audit.service import AuditError, record_event
 from app.core.config import get_settings
 from app.core.logging import configure_logging
@@ -17,6 +19,14 @@ configure_logging()
 app = FastAPI(title="Security Manager", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(auth_router)
 app.include_router(devices_router)
+app.include_router(vms_router)
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    # Never echo submitted values back (they could be credentials): field names + messages only.
+    return JSONResponse({"detail": [{"loc": [str(x) for x in e["loc"]], "msg": e["msg"]}
+                                    for e in exc.errors()]}, status_code=422)
+
 
 _UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 _DENIED = {"detail": "ACCESS DENIED"}

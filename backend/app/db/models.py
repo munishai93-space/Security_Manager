@@ -95,3 +95,36 @@ class DeviceEnrollment(Base):
     code_hash: Mapped[str] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Vm(Base):
+    """Infrastructure inventory entry. IPs are sensitive-but-not-secret metadata."""
+    __tablename__ = "vm"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), **_uuid_pk)
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    hostname: Mapped[str] = mapped_column(String(253))
+    ip_address: Mapped[str] = mapped_column(String(45))
+    environment: Mapped[str] = mapped_column(String(16))
+    os: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    application: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    owner_team: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="active")  # active|disabled
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class VmIpHistory(Base):
+    """Append-only record of IP assignments/changes."""
+    __tablename__ = "vm_ip_history"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    vm_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("vm.id"), index=True)
+    previous_ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    new_ip: Mapped[str] = mapped_column(String(45))
+    changed_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    context: Mapped[str] = mapped_column(String(200))
