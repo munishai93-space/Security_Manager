@@ -15,7 +15,7 @@ A security-first VM and secrets manager for **one user on registered devices**:
 4. **Decide on MFA before real use** (see "Known gaps").
 5. Only then store real secrets, starting with low-risk ones.
 
-## Everyday use
+## Everyday use (full steps for every screen: `docs/USER_GUIDE.md`)
 - Sign in from a registered laptop. Sessions end after 15 min idle (8 h max).
 - Add VMs; when an IP changes, edit it and fill "IP change reason": history keeps previous/new IP, who, when.
 - Store a secret in **Secrets**, link it to a VM. Never put credentials in VM notes (the app rejects obvious ones).
