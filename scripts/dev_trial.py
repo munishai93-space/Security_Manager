@@ -243,8 +243,13 @@ def set_login(login_id: str, password: str) -> None:
     login_id = login_id.strip().lower()
     if not re.match(r"^[^\s\x00-\x1f\x7f]{3,320}$", login_id):
         raise ValueError("Login ID must be 3-320 characters with no spaces (email or domain ID).")
-    if not (12 <= len(password) <= 1024):
-        raise ValueError("Password must be 12-1024 characters.")
+    short_ok = os.environ.get("TRIAL_ALLOW_SHORT_PASSWORD") == "1"   # local trial only, explicit opt-in
+    min_len = 8 if short_ok else 12
+    if not (min_len <= len(password) <= 1024):
+        raise ValueError(f"Password must be {min_len}-1024 characters."
+                         + ("" if short_ok else "  (Local trial only: to allow 8+ characters, first run:  set TRIAL_ALLOW_SHORT_PASSWORD=1 )"))
+    if len(password) < 12:
+        print("WARNING: that password is short and easy to guess. Fine for a local trial on this computer only.")
     with make_session_factory(make_engine())() as db:
         user = db.execute(select(AppUser).order_by(AppUser.created_at)).scalars().first()
         if user is None:
