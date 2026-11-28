@@ -63,6 +63,7 @@ def _env() -> None:
     os.environ["MIGRATION_DATABASE_URL"] = MIG_URL
     os.environ["APP_DB_ROLE"] = APP_ROLE
     os.environ["PROXY_SHARED_SECRET"] = PROXY_SECRET
+    os.environ["TRIAL_HINT"] = "1"  # friendlier ACCESS DENIED text, trial only
 
 
 def _say(msg: str) -> None:

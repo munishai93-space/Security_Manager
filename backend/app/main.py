@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -41,6 +42,16 @@ async def _validation_error(request: Request, exc: RequestValidationError):
 
 _UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 _DENIED = {"detail": "ACCESS DENIED"}
+
+
+def _denied_response() -> JSONResponse:
+    """Generic 403. Only the local trial helper (TRIAL_HINT=1) adds a hint for humans."""
+    body = dict(_DENIED)
+    if os.environ.get("TRIAL_HINT") == "1":
+        body["hint"] = ("TRIAL: this is the raw app address. Open http://127.0.0.1:8080/ instead "
+                        "(it adds the trusted-device headers). If you are on 8080, see the "
+                        "'serve' window for a 'device check failed' line.")
+    return JSONResponse(body, status_code=403)
 # Static, data-free files a brand-new (unregistered) device may load to enroll itself.
 _ENROLL_STATIC = {"/ui/enroll.html", "/ui/enroll.js", "/ui/styles.css"}
 _API_CSP = "default-src 'none'; frame-ancestors 'none'"
@@ -58,7 +69,7 @@ def _deny(request: Request, reason: str) -> JSONResponse:
             db.commit()
     except Exception:  # audit unavailable: still fail closed, log without details
         logging.getLogger(__name__).error("audit write failed during device denial")
-    return JSONResponse(_DENIED, status_code=403)
+    return _denied_response()
 
 
 def _device_gate(request: Request) -> JSONResponse | None:
@@ -98,7 +109,7 @@ def _device_gate(request: Request) -> JSONResponse | None:
         logging.getLogger(__name__).error(
             "device check failed (%s). Is the database running and set up? Trial users: run "
             "'python scripts/dev_trial.py setup'.", type(exc).__name__)
-        return JSONResponse(_DENIED, status_code=403)
+        return _denied_response()
     return None
 
 

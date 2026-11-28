@@ -262,3 +262,11 @@ def test_db_failure_fails_closed_and_logs_reason_without_leaking(world, monkeypa
     assert "FAKE-NOT-A-REAL-SECRET-123" not in r.text           # nothing leaks to the client
     assert "device check failed (RuntimeError)" in caplog.text    # reason is logged...
     assert "FAKE-NOT-A-REAL-SECRET-123" not in caplog.text        # ...without the details
+
+
+def test_denied_message_is_generic_unless_trial_hint_enabled(world, monkeypatch):
+    monkeypatch.delenv("TRIAL_HINT", raising=False)
+    assert make_client(FP_NEW).get("/auth/me").json() == {"detail": "ACCESS DENIED"}
+    monkeypatch.setenv("TRIAL_HINT", "1")  # only the local trial helper sets this
+    body = make_client(FP_NEW).get("/auth/me").json()
+    assert body["detail"] == "ACCESS DENIED" and "8080" in body["hint"]
