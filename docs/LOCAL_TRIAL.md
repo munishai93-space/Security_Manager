@@ -24,6 +24,20 @@ activate it again in every new window. When `serve` prints `Browser stand-in pro
 open **http://127.0.0.1:8080/** and sign in with `trial@example.com` / `Trial-Fake-Passw0rd!` (fake, trial only).
 Leave that window open while you use the app (Ctrl+C stops it).
 
+### Use your own login (email or domain ID) instead of the fake one
+```
+python scripts\dev_trial.py user
+```
+It asks for your **Login ID** (for example `name@company.com` or `CORP\name`) and a password of at least 12 characters
+(typed hidden, stored only as a hash). Restart nothing: just sign in with it. `python scripts\dev_trial.py user --default`
+goes back to the fake login (needed for the scripted `demo`). This is a local trial: still use only fake data.
+
+### Try "add multiple trusted devices"
+`serve` also opens two extra stand-in devices: **http://127.0.0.1:8081/** and **http://127.0.0.1:8082/** (each acts as a
+different device that is *not* trusted yet). In the app (port 8080) go to **Devices > Add a device**, create a code,
+then on the new device open `http://127.0.0.1:8081/ui/enroll.html`, enter the code and sign in. Repeat with 8082.
+`python scripts\dev_trial.py reset` frees those two devices so you can try it again.
+
 Try: add a VM, change its IP with a reason, add a secret, click **Reveal** (it asks for your password and hides
 the value after 30 s), open the **Audit log**.
 
@@ -36,7 +50,7 @@ The private database starts by itself. `python scripts\dev_trial.py stop` shuts 
 python scripts\dev_trial.py demo             # scripted walk through every security rule (prints [OK] lines)
 python scripts\dev_trial.py demo --lockout   # also triggers the failed-login lockout (then run: reset)
 python scripts\dev_trial.py audit            # the audit log; never contains secrets
-python scripts\dev_trial.py reset            # clear lockouts and sessions
+python scripts\dev_trial.py reset            # clear lockouts, sessions, pending + extra trial devices
 ```
 
 ## If something fails

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Device, DeviceEnrollment, UserSession
 
 ENROLLMENT_TTL = timedelta(minutes=15)
+MAX_PENDING_DEVICES = 10
 LAST_SEEN_INTERVAL = timedelta(minutes=1)
 _FP_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -49,6 +50,12 @@ def authenticate_device(db: Session, fp: str, now: datetime | None = None) -> De
         dev.last_seen_at = now
         db.flush()
     return dev
+
+
+def count_pending(db: Session, owner_id: uuid.UUID) -> int:
+    from sqlalchemy import func
+    return db.execute(select(func.count()).select_from(Device).where(
+        Device.owner_user_id == owner_id, Device.status == "pending")).scalar_one()
 
 
 def create_pending_device(db: Session, owner_id: uuid.UUID, name: str,

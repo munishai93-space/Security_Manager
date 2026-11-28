@@ -270,3 +270,80 @@ def test_denied_message_is_generic_unless_trial_hint_enabled(world, monkeypatch)
     monkeypatch.setenv("TRIAL_HINT", "1")  # only the local trial helper sets this
     body = make_client(FP_NEW).get("/auth/me").json()
     assert body["detail"] == "ACCESS DENIED" and "8080" in body["hint"]
+
+
+# ---- adding devices from the UI/API (password re-check, one-time code) ---------------------
+FP_NEW2 = fp("fake-device-added-via-ui")
+
+
+def _step_up(c, pw=PW):
+    return c.post("/auth/step-up", json={"password": pw})
+
+
+def test_add_device_requires_password_recheck(world, db):
+    a = make_client(FP_A)
+    login(a)
+    r = a.post("/devices", json={"name": "Second laptop"})
+    assert r.status_code == 403 and r.json()["detail"] == "step_up_required"
+    assert _step_up(a, "wrong-password-xx").status_code == 401
+    assert a.post("/devices", json={"name": "Second laptop"}).status_code == 403
+    assert _step_up(a).status_code == 200
+    r = a.post("/devices", json={"name": "Second laptop"})
+    assert r.status_code == 201 and r.json()["status"] == "pending"
+    assert len(r.json()["enrollment_code"]) >= 16 and r.json()["expires_in_seconds"] == 900
+    results = [e.result for e in db.execute(select(AuditEvent).where(
+        AuditEvent.action == "device_create").order_by(AuditEvent.id)).scalars()]
+    assert results[-3:] == ["denied", "denied", "success"]
+
+
+def test_added_device_can_enroll_and_sign_in_and_multiple_devices_work(world):
+    a = make_client(FP_A)
+    login(a)
+    _step_up(a)
+    codes = {}
+    for name, f in (("Laptop two", FP_NEW), ("Laptop three", FP_NEW2)):
+        codes[f] = a.post("/devices", json={"name": name}).json()["enrollment_code"]
+    for f, code in codes.items():
+        c = make_client(f)
+        assert c.get("/auth/me").status_code == 403            # not trusted yet
+        assert c.post("/devices/enroll", json={"code": code}).status_code == 200
+        assert login(c).status_code == 200                      # now trusted: can sign in
+        assert c.get("/auth/me").status_code == 200
+    names = {d["name"]: d["status"] for d in a.get("/devices").json()}
+    assert names["Laptop two"] == names["Laptop three"] == "trusted"
+    assert a.get("/auth/me").status_code == 200                 # original device unaffected
+
+
+def test_add_device_validation_cap_and_auth(world, admin_db):
+    anon = make_client(FP_A)
+    assert anon.post("/devices", json={"name": "x"}).status_code == 401
+    assert make_client(FP_NEW).post("/devices", json={"name": "x"}).status_code == 403
+    a = make_client(FP_A)
+    login(a)
+    _step_up(a)
+    for bad in ({"name": ""}, {"name": "bad;name"}, {"name": "x" * 101}, {"name": "ok", "owner": 1},
+                {"name": "../etc"}, {}):
+        assert a.post("/devices", json=bad).status_code == 422, bad
+    for i in range(10):
+        assert a.post("/devices", json={"name": f"pending {i}"}).status_code == 201
+    assert a.post("/devices", json={"name": "one too many"}).status_code == 409
+
+
+def test_pending_device_can_be_cancelled_and_code_stops_working(world):
+    a = make_client(FP_A)
+    login(a)
+    _step_up(a)
+    r = a.post("/devices", json={"name": "to cancel"}).json()
+    assert a.post(f"/devices/{r['id']}/revoke", json={"reason": "cancelled"}).status_code == 200
+    assert make_client(FP_NEW).post("/devices/enroll",
+                                    json={"code": r["enrollment_code"]}).status_code == 400
+
+
+def test_enrollment_code_not_stored_or_audited(world, admin_db, db):
+    a = make_client(FP_A)
+    login(a)
+    _step_up(a)
+    code = a.post("/devices", json={"name": "secretless"}).json()["enrollment_code"]
+    from app.db.models import DeviceEnrollment
+    assert code not in [e.code_hash for e in admin_db.execute(select(DeviceEnrollment)).scalars()]
+    assert code not in " ".join(str(vars(e)) for e in db.execute(select(AuditEvent)).scalars())

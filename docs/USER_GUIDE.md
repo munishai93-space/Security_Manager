@@ -1,17 +1,19 @@
 # User guide: every function, step by step
 
-Open the app at your address (trial: **http://127.0.0.1:8080/**). The top bar has
-**Dashboard · VMs · Secrets · Devices · Audit log**, your email, and **Log out**.
+Open the app at your address (trial: **http://127.0.0.1:8080/**). The **sidebar** on the left has
+**Dashboard · VMs · Secrets · Devices · Audit log**; at the bottom it shows who is signed in and **Log out**
+(on a phone the sidebar becomes a bar across the top).
 
 ## 1. Sign in and out
-1. Open the address. Enter **Email** and **Password**, click **Sign in**.
+1. Open the address. Enter your **Login ID** (your email or domain ID, for example `name@company.com` or `CORP\name`; capitals do not matter) and **Password**, click **Sign in**.
 2. Wrong password: a generic "Invalid credentials" (it never says which part was wrong).
    5 failed attempts lock sign-in for 1 minute; each further failure doubles the wait (max 1 hour).
 3. You are signed out after 15 minutes without activity (8 hours maximum). Click **Log out** to end the session at once.
 
 ## 2. Dashboard
-Shows four counts (active VMs, active secrets, secrets needing attention, trusted devices), the list
-**Expiring or due for rotation (14 days)** (click a name to open it), and **Recent activity** (latest audit events).
+Shows four counts (active VMs, active secrets, secrets needing attention, trusted devices; click a count to open
+its page) and the list **Expiring or due for rotation (14 days)** (click a name to open it).
+Activity history is in the **Audit log**, not here.
 
 ## 3. VMs
 **Add a VM**
@@ -62,15 +64,20 @@ The **Versions** table keeps the history (v1, v2, ...); only the newest is curre
 
 **Find secrets**: on **Secrets** choose **Environment** and/or **Type**, click **Filter**. Expired secrets show an `expired` badge.
 
-## 5. Devices
-- **Devices** lists every device with its status (trusted / revoked / pending), registration time and last seen.
-- **Revoke**: click **Revoke** next to a device and confirm. It loses access immediately and its sessions end.
-  After revoking a lost or stolen device, rotate any secret it could have revealed.
-- **Add a device**: the page shows the three steps: (1) on the server run
-  `python scripts/device_admin.py create-device "Laptop name"` to get a one-time code (valid 15 minutes);
-  (2) on the new Windows device create its key/request, sign it with your offline CA and install the certificate;
-  (3) on that device open `/ui/enroll.html`, enter the code, then sign in.
-  (Trial: the helper already registered one trial device; see docs/DEPLOYMENT.md for the real flow.)
+## 5. Devices (add as many trusted devices as you need)
+- **Devices** lists every device with its status (trusted / pending / revoked), registration time and last seen.
+- **Add a device**
+  1. Under **Add a device** type a **Device name** (for example `Office laptop`) and click **Create enrollment code**.
+  2. Enter your password when asked (**Confirm**). This protects against someone using an unattended session.
+  3. A **one-time enrollment code** appears (shown only now, valid 15 minutes, works once). Click **Copy code** if needed.
+  4. On the new device: it must already have its certificate installed (see `docs/DEPLOYMENT.md`). Open
+     `<your address>/ui/enroll.html`, enter the code, then sign in there.
+  5. Back here click **Done**. The device now shows as **trusted**.
+  Repeat for each device. Up to 10 devices can be pending at once.
+- **Cancel** a pending device (never enrolled) or **Revoke** a trusted one: the button next to it, then confirm.
+  Revoking blocks the device at once and ends its sessions. After revoking a lost device, rotate any secret it could have revealed.
+- Why a certificate too? The code only proves *you* approved the device; the certificate (made on the device, signed by
+  your offline CA) is what proves it is *that* device. Both are needed.
 
 ## 6. Audit log
 1. Open **Audit log**. Each row: time, action, result (success / failure / denied / attempt), resource, source address.
@@ -84,7 +91,8 @@ python scripts\dev_trial.py serve            # start the app + the 8080 stand-in
 python scripts\dev_trial.py demo             # scripted run through every security rule
 python scripts\dev_trial.py demo --lockout   # also triggers the lockout (then run: reset)
 python scripts\dev_trial.py audit            # print the latest audit events
-python scripts\dev_trial.py reset            # clear lockouts and sessions
+python scripts\dev_trial.py user             # set YOUR login ID and password (hidden prompt)
+python scripts\dev_trial.py reset            # clear lockouts, sessions, pending + extra trial devices
 python scripts\dev_trial.py stop             # stop the private trial database
 ```
 
@@ -93,7 +101,7 @@ python scripts\dev_trial.py stop             # stop the private trial database
 |---|---|
 | `ACCESS DENIED` | The device is not registered/trusted (trial: you opened port 8000; use 8080) |
 | Too many attempts | Sign-in/password check locked temporarily; wait and retry |
-| Invalid credentials | Wrong email or password (deliberately not specific) |
+| Invalid credentials | Wrong login ID or password (deliberately not specific) |
 | step_up_required / Confirm your password | Reveal needs your password again |
 | VM still has secrets attached | Remove or delete its secrets before deleting the VM |
 | Conflict | That name already exists |

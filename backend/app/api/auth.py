@@ -1,7 +1,8 @@
+import re
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -18,9 +19,21 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 INVALID = HTTPException(status_code=401, detail="Invalid credentials")
 
 
+_LOGIN_ID = re.compile(r"^[^\s\x00-\x1f\x7f]{3,320}$")
+
+
 class LoginRequest(BaseModel):
+    # "email" is the login ID: an email address or a domain ID such as CORP\name.
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=1024)
+
+    @field_validator("email")
+    @classmethod
+    def _login_id(cls, v: str) -> str:
+        v = v.strip()
+        if not _LOGIN_ID.match(v):
+            raise ValueError("invalid login ID")
+        return v
 
 
 def _ctx(request: Request) -> tuple[str, str]:

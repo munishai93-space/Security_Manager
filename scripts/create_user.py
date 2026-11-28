@@ -1,8 +1,9 @@
 """Create the single V1 user. Password is read from a prompt, never argv/env/file.
 Usage (from repo root, DATABASE_URL set to the app role):
-    PYTHONPATH=backend python scripts/create_user.py you@example.com
+    PYTHONPATH=backend python scripts/create_user.py you@company.com      # or a domain ID: CORP\\name
 """
 import getpass
+import re
 import sys
 
 from sqlalchemy import func, select
@@ -20,6 +21,9 @@ def main() -> int:
         print("usage: create_user.py <email>")
         return 2
     email = sys.argv[1].strip().lower()
+    if not re.match(r"^[^\s\x00-\x1f\x7f]{3,320}$", email):
+        print("Login ID must be 3-320 characters with no spaces (an email or a domain ID like CORP\\name)")
+        return 2
     pw = getpass.getpass("Password: ")
     if pw != getpass.getpass("Repeat password: "):
         print("Passwords do not match")

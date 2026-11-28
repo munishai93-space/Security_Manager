@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_session, current_user, get_db
+from app.api.deps import STEP_UP_WINDOW, current_session, current_user, get_db
 from app.api.vms import _NAME, Env
 from app.core.clientip import client_ip
 from app.audit.service import AuditError, record_event
@@ -21,7 +21,6 @@ router = APIRouter(prefix="/secrets", tags=["secrets"])
 
 SecretType = Literal["password", "database", "api_key", "access_token", "ssh", "private_key",
                      "certificate", "service_account", "custom"]
-STEP_UP_WINDOW = timedelta(minutes=5)
 REVEAL_SECONDS = 30
 REVEAL_PER_MINUTE = 10
 

@@ -142,3 +142,22 @@ def test_audit_records_auth_events_without_secrets(client, user, db):
     dump = " ".join(str(vars(r)) for r in rows)
     assert PW not in dump and "bad-password-xx" not in dump
     assert verify_chain(db)
+
+
+# ---- login ID: email OR domain ID --------------------------------------------------------
+@pytest.mark.parametrize("stored,typed", [
+    ("corp\\munish", "CORP\\Munish"),            # DOMAIN\\user, case-insensitive
+    ("munish@corp.example", "Munish@Corp.Example"),  # email style
+    ("munish.k", "  munish.k  "),                    # plain id, surrounding spaces ignored
+])
+def test_login_with_email_or_domain_id(client, user, admin_db, stored, typed):
+    admin_db.add(AppUser(email=stored, password_hash=hash_password(PW)))
+    admin_db.commit()
+    assert login(client, email=typed).status_code == 200
+    assert client.get("/auth/me").json() == {"email": stored}
+
+
+@pytest.mark.parametrize("bad", ["ab", "has space", "tab\there", "new\nline", "x" * 321, ""])
+def test_malformed_login_ids_rejected(client, user, bad):
+    r = client.post("/auth/login", json={"email": bad, "password": PW})
+    assert r.status_code == 422 and PW not in r.text

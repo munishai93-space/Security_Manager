@@ -2,7 +2,7 @@
 
 ## What you have
 A security-first VM and secrets manager for **one user on registered devices**:
-- Web screens: Dashboard, VMs (with IP history), Secrets (create, rotate, revoke, reveal), Devices, Audit log.
+- Web screens (light theme, sidebar): Dashboard, VMs (with IP history), Secrets (create, rotate, revoke, reveal), Devices (add as many trusted devices as you need), Audit log. Sign in with your email or domain ID.
 - Only registered devices can reach it (client certificates). Password login with lockout. Reveal needs your password again,
   shows for 30 s, and is always logged. Secrets are encrypted (AES-256-GCM); the key is kept outside the database.
 - Everything is tested (see "Proof" below). The real certificate flow, the proxy and the Windows scripts are **not yet
@@ -26,7 +26,7 @@ A security-first VM and secrets manager for **one user on registered devices**:
 ## Routine tasks
 | Task | How |
 |---|---|
-| Add a device | Devices page shows the 3 steps (`device_admin.py create-device`, Windows request script, offline CA signing, `/ui/enroll.html`) |
+| Add a device | Devices > Add a device (password check, one-time code); then the Windows request script, offline CA signing, `/ui/enroll.html`; steps are on the page (`device_admin.py create-device`, Windows request script, offline CA signing, `/ui/enroll.html`) |
 | Lost/stolen device | Devices -> Revoke (immediate), then rotate secrets that device could have revealed |
 | Forgot password | `scripts/reset_password.py <email>` on the server |
 | Rotate the encryption key | `scripts/vault_keys.py generate` -> change `ACTIVE_KEY_ID` -> restart -> `vault_keys.py rewrap` |

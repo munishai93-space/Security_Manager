@@ -1,3 +1,4 @@
+from datetime import timedelta
 from functools import lru_cache
 from typing import Iterator
 
@@ -9,6 +10,7 @@ from app.db.models import AppUser, UserSession
 from app.db.session import make_engine, make_session_factory
 
 COOKIE_NAME = "sm_session"
+STEP_UP_WINDOW = timedelta(minutes=5)  # how long a password re-check stays valid
 
 
 @lru_cache

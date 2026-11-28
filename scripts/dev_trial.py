@@ -5,7 +5,9 @@
     python scripts/dev_trial.py demo      # walk through the security rules against the running app
     python scripts/dev_trial.py demo --lockout   # also trigger the failed-login lockout
     python scripts/dev_trial.py audit     # show the latest audit events
-    python scripts/dev_trial.py reset     # clear lockouts and sessions
+    python scripts/dev_trial.py reset     # clear lockouts, sessions, pending + extra trial devices
+    python scripts/dev_trial.py user      # set YOUR login ID (email or domain ID) and password
+    python scripts/dev_trial.py user --default   # back to the fake trial login
     python scripts/dev_trial.py stop      # stop the private trial database
 
 The helper runs its OWN private PostgreSQL (data in .trial_pg/, port 5544, fake trial-only
@@ -40,6 +42,9 @@ PROXY_SECRET = "trial-only-fake-proxy-secret"
 EMAIL, PASSWORD = "trial@example.com", "Trial-Fake-Passw0rd!"
 LAPTOP_FP = hashlib.sha256(b"trial-laptop").hexdigest()
 STRANGER_FP = hashlib.sha256(b"trial-stranger").hexdigest()
+# Stand-ins for extra devices: not trusted until you add them in the app and enroll them
+EXTRA_DEVICES = [(8081, hashlib.sha256(b"trial-device-2").hexdigest()),
+                 (8082, hashlib.sha256(b"trial-device-3").hexdigest())]
 BASE = "http://127.0.0.1:8000"
 
 
@@ -212,23 +217,71 @@ def setup() -> int:
     from app.db.models import AppUser, Device
     from app.db.session import make_engine, make_session_factory
     with make_session_factory(make_engine())() as db:
-        user = db.execute(select(AppUser).where(AppUser.email == EMAIL)).scalar_one_or_none()
+        user = db.execute(select(AppUser).order_by(AppUser.created_at)).scalars().first()
         if user is None:
             user = AppUser(email=EMAIL, password_hash=hash_password(PASSWORD))
             db.add(user)
             db.flush()
         if not db.execute(select(Device).where(Device.cert_fingerprint == LAPTOP_FP)).first():
+            from datetime import datetime, timezone
             db.add(Device(name="trial laptop", owner_user_id=user.id, status="trusted",
-                          cert_fingerprint=LAPTOP_FP))
+                          cert_fingerprint=LAPTOP_FP, registered_at=datetime.now(timezone.utc)))
         db.commit()
-    _say("Setup done. Fake login: " + EMAIL + " / " + PASSWORD)
+    _say("Setup done. Fake login: " + EMAIL + " / " + PASSWORD + "   (set your own with: python scripts\\dev_trial.py user)")
     _say("Next: python scripts/dev_trial.py serve   (then open http://127.0.0.1:8080/)")
     return 0
 
 
-def _stand_in_proxy() -> None:
+def set_login(login_id: str, password: str) -> None:
+    """Create the trial owner or change their login ID + password (keeps all their data)."""
+    import re
+    from datetime import datetime, timezone
+    from sqlalchemy import select, update
+    from app.auth.passwords import hash_password
+    from app.db.models import AppUser, UserSession
+    from app.db.session import make_engine, make_session_factory
+    login_id = login_id.strip().lower()
+    if not re.match(r"^[^\s\x00-\x1f\x7f]{3,320}$", login_id):
+        raise ValueError("Login ID must be 3-320 characters with no spaces (email or domain ID).")
+    if not (12 <= len(password) <= 1024):
+        raise ValueError("Password must be 12-1024 characters.")
+    with make_session_factory(make_engine())() as db:
+        user = db.execute(select(AppUser).order_by(AppUser.created_at)).scalars().first()
+        if user is None:
+            db.add(AppUser(email=login_id, password_hash=hash_password(password)))
+        else:
+            user.email, user.password_hash, user.status = login_id, hash_password(password), "active"
+            db.execute(update(UserSession).where(UserSession.user_id == user.id,
+                                                 UserSession.revoked_at.is_(None))
+                       .values(revoked_at=datetime.now(timezone.utc)))
+        db.commit()
+
+
+def user_cmd(default: bool) -> int:
+    import getpass
+    _env()
+    try:
+        if default:
+            set_login(EMAIL, PASSWORD)
+            print("Login reset to the fake trial login: " + EMAIL + " / " + PASSWORD)
+            return 0
+        print("Set YOUR login for this local trial. The password is typed hidden and stored only as a hash.")
+        login_id = input("Login ID (email or domain ID, e.g. name@company.com or CORP\\name): ")
+        pw = getpass.getpass("Password (at least 12 characters): ")
+        if pw != getpass.getpass("Repeat password: "):
+            print("Passwords do not match.")
+            return 1
+        set_login(login_id, pw)
+    except ValueError as e:
+        print("ERROR: " + str(e))
+        return 1
+    print("Done. Sign in with your login ID and password. (The 'demo' command needs the fake login: use 'user --default'.)")
+    return 0
+
+
+def _stand_in_proxy(port: int = 8080, fingerprint: str = LAPTOP_FP, block: bool = True):
     """TRIAL ONLY. Plays the part of the real reverse proxy for a browser: forwards
-    http://127.0.0.1:8080 to the app and adds the trusted-device headers."""
+    http://127.0.0.1:<port> to the app and adds the trusted-device headers of ONE device."""
     import http.server
     import httpx
 
@@ -242,7 +295,7 @@ def _stand_in_proxy() -> None:
             body = self.rfile.read(n) if n else None
             headers = {k: v for k, v in self.headers.items() if k.lower() not in drop}
             headers.update({"host": self.headers.get("host", ""), "x-proxy-auth": PROXY_SECRET,
-                            "x-client-cert-fingerprint": LAPTOP_FP})
+                            "x-client-cert-fingerprint": fingerprint})
             try:
                 r = client.request(self.command, self.path, content=body, headers=headers)
             except httpx.TransportError:
@@ -266,7 +319,13 @@ def _stand_in_proxy() -> None:
         def log_message(self, *args):  # keep the console quiet
             pass
 
-    http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    if block:
+        server.serve_forever()
+    else:
+        import threading
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def _preflight() -> bool:
@@ -315,7 +374,12 @@ def serve() -> int:
             return 1
         print("App on http://127.0.0.1:8000 (API, device headers required)")
         print("Browser stand-in proxy: open  http://127.0.0.1:8080/   (Ctrl+C to stop both)")
-        print(f"Sign in with {EMAIL} / {PASSWORD}   (fake, trial only)")
+        print(f"Sign in with your login ({EMAIL} / {PASSWORD} unless you ran 'user'; fake, trial only)")
+        for port, fp in EXTRA_DEVICES:
+            _stand_in_proxy(port, fp, block=False)
+        print("Extra trial devices (not trusted until you add and enroll them under Devices):")
+        for n, (port, _fp) in enumerate(EXTRA_DEVICES, start=2):
+            print(f"   device {n}: http://127.0.0.1:{port}/ui/enroll.html")
         try:
             _stand_in_proxy()
         except KeyboardInterrupt:
@@ -333,6 +397,12 @@ def demo(lockout: bool) -> int:
     from app.db.session import make_engine, make_session_factory
     from app.devices.service import create_pending_device
     from sqlalchemy import select
+
+    with make_session_factory(make_engine())() as db:
+        owner = db.execute(select(AppUser).order_by(AppUser.created_at)).scalars().first()
+    if owner is None or owner.email != EMAIL:
+        print("The scripted demo needs the fake trial login. Run:  python scripts\\dev_trial.py user --default")
+        return 1
 
     hdr = lambda fp, secret=PROXY_SECRET: {k: v for k, v in {  # noqa: E731
         "x-proxy-auth": secret, "x-client-cert-fingerprint": fp}.items() if v}
@@ -440,8 +510,15 @@ def reset() -> int:
     with _migrator_session() as db:
         db.execute(text("DELETE FROM login_throttle"))
         db.execute(text("DELETE FROM session"))
+        # Also free the extra stand-in devices (ports 8081/8082) and drop pending ones, so adding
+        # devices can be tried again. The main trial laptop is never touched.
+        fps = [fp for _port, fp in EXTRA_DEVICES]
+        db.execute(text("DELETE FROM device_enrollment WHERE device_id IN (SELECT id FROM device "
+                        "WHERE status = 'pending' OR cert_fingerprint = ANY(:fps))"), {"fps": fps})
+        db.execute(text("DELETE FROM device WHERE status = 'pending' OR cert_fingerprint = ANY(:fps)"),
+                   {"fps": fps})
         db.commit()
-    print("Lockouts and sessions cleared.")
+    print("Lockouts, sessions, pending devices and the extra trial devices (ports 8081/8082) cleared.")
     return 0
 
 
@@ -475,7 +552,7 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd in ("setup", "serve", "demo", "reset", "audit") and not _check_deps():
         sys.exit(1)
-    if cmd in ("setup", "serve", "demo", "reset", "audit") and not _ensure_pg():
+    if cmd in ("setup", "serve", "demo", "reset", "audit", "user") and not _ensure_pg():
         sys.exit(1)
-    sys.exit({"setup": setup, "serve": serve, "reset": reset, "audit": audit, "stop": stop,
+    sys.exit({"setup": setup, "serve": serve, "reset": reset, "audit": audit, "stop": stop, "user": lambda: user_cmd("--default" in sys.argv),
               "demo": lambda: demo("--lockout" in sys.argv)}.get(cmd, lambda: print(__doc__) or 2)())

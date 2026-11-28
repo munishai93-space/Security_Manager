@@ -142,21 +142,45 @@ const select = (opts, value, extra = {}) => h('select', extra,
   opts.map((o) => { const [v, t] = Array.isArray(o) ? o : [o, o]; return h('option', { value: v, selected: v === value }, t); }));
 const input = (props = {}) => h('input', props);
 
+const ICONS = {
+  logo: 'M12 3l8 3v6c0 5-3.4 8-8 9-4.6-1-8-4-8-9V6z',
+  dashboard: 'M3 3h8v8H3z M13 3h8v5h-8z M13 10h8v11h-8z M3 13h8v8H3z',
+  vms: 'M3 4h18v6H3z M3 14h18v6H3z M7 7h.01 M7 17h.01',
+  secrets: 'M15 7a4 4 0 1 1-7.5 2L3 13.5V17h3.5l.5-1.5H9V14l1.2-1.2A4 4 0 0 1 15 7z',
+  devices: 'M4 5h16v11H4z M2 19h20',
+  audit: 'M7 3h10v18H7z M10 8h4 M10 12h4 M10 16h2',
+};
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', ICONS[name]); svg.append(path);
+  return svg;
+}
+const brand = () => h('div', { class: 'brand' }, h('span', { class: 'logo' }, icon('logo')), 'Security Manager');
+
 function layout(title, ...content) {
-  const here = location.hash || '#/';
-  const nav = [['#/', 'Dashboard'], ['#/vms', 'VMs'], ['#/secrets', 'Secrets'], ['#/devices', 'Devices'], ['#/audit', 'Audit log']];
-  root.replaceChildren(
-    h('header', { class: 'top' }, h('span', { class: 'brand' }, 'Security Manager'),
-      h('nav', { 'aria-label': 'Main' }, nav.map(([href, t]) => h('a', { href, 'aria-current': (href === '#/' ? here === '#/' : here.startsWith(href)) ? 'page' : false }, t))),
-      h('span', { class: 'muted' }, state.user ? state.user.email : ''),
-      h('button', { onclick: async () => { try { await api('POST', '/auth/logout'); } catch (_) { /* already out */ } state.user = null; location.hash = '#/login'; } }, 'Log out')),
-    h('main', {}, h('h1', {}, title), ...content));
+  const here = (location.hash || '#/').split('?')[0];
+  const nav = [['#/', 'Dashboard', 'dashboard'], ['#/vms', 'VMs', 'vms'], ['#/secrets', 'Secrets', 'secrets'],
+    ['#/devices', 'Devices', 'devices'], ['#/audit', 'Audit log', 'audit']];
+  root.replaceChildren(h('div', { class: 'shell' },
+    h('aside', { class: 'sidebar' }, brand(),
+      h('nav', { 'aria-label': 'Main' }, nav.map(([href, t, ic]) => h('a', { class: 'nav-link', href,
+        onclick: (ev) => { const cur = location.hash || '#/'; if (cur === href || (href === '#/' && cur === '#')) { ev.preventDefault(); render(); } },  /* clicking the current section reloads it */
+        'aria-current': (href === '#/' ? here === '#/' || here === '#' : here.startsWith(href)) ? 'page' : false }, icon(ic), t))),
+      h('div', { class: 'side-foot' },
+        h('div', { class: 'who' }, 'Signed in as', h('b', {}, state.user ? state.user.email : '')),
+        h('button', { onclick: async () => { try { await api('POST', '/auth/logout'); } catch (_) { /* already out */ } state.user = null; location.hash = '#/login'; } }, 'Log out'))),
+    h('main', { class: 'content' }, h('div', { class: 'page-head' }, h('h1', {}, title)), ...content)));
 }
 
 /* ---------- views ---------- */
 function viewLogin() {
   const msgBox = h('div');
-  const email = input({ type: 'email', required: true, autocomplete: 'username', id: 'email', maxlength: 320 });
+  const email = input({ type: 'text', required: true, autocomplete: 'username', id: 'email', maxlength: 320,
+    spellcheck: 'false', autocapitalize: 'off', placeholder: 'name@company.com' });
   const pw = input({ type: 'password', required: true, autocomplete: 'current-password', id: 'pw', maxlength: 1024 });
   const form = h('form', { onsubmit: async (ev) => {
     ev.preventDefault();
@@ -167,29 +191,28 @@ function viewLogin() {
       pw.value = '';
       msgBox.replaceChildren(note('error', e.status === 401 ? 'Invalid credentials.' : errText(e)));
     }
-  } }, h('label', { for: 'email' }, 'Email'), email, h('label', { for: 'pw' }, 'Password'), pw,
+  } }, h('label', { for: 'email' }, 'Login ID'), email,
+  h('p', { class: 'muted' }, 'Your email, or your domain ID such as CORP\\name.'),
+  h('label', { for: 'pw' }, 'Password'), pw,
   h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'submit' }, 'Sign in')), msgBox);
-  root.replaceChildren(h('main', { class: 'card narrow' }, h('h1', {}, 'Sign in'), form));
+  root.replaceChildren(h('div', { class: 'login-wrap' }, h('main', { class: 'card narrow' }, brand(), h('h1', {}, 'Sign in'), form)));
 }
 
 async function viewDashboard() {
-  const [vms, secrets, devices, audit] = await Promise.all([
-    api('GET', '/vms?limit=200'), api('GET', '/secrets?limit=200'), api('GET', '/devices'),
-    api('GET', '/audit?limit=8')]);
+  const [vms, secrets, devices] = await Promise.all([
+    api('GET', '/vms?limit=200'), api('GET', '/secrets?limit=200'), api('GET', '/devices')]);
   const soon = Date.now() + 14 * 86400000;
   const attention = secrets.filter((s) => s.status === 'active' && (s.expired ||
     (s.expires_at && new Date(s.expires_at) < soon) || (s.rotation_due_at && new Date(s.rotation_due_at) < soon)));
-  const stat = (n, t) => h('div', { class: 'card stat' }, h('b', {}, n), h('span', { class: 'muted' }, t));
+  const stat = (href, n, t) => h('a', { class: 'card stat', href }, h('b', {}, n), h('span', { class: 'muted' }, t));
   layout('Dashboard', h('div', { class: 'grid' },
-    stat(vms.filter((v) => v.status === 'active').length, 'active VMs'),
-    stat(secrets.filter((s) => s.status === 'active').length, 'active secrets'),
-    stat(attention.length, 'secrets needing attention'),
-    stat(devices.filter((d) => d.status === 'trusted').length, 'trusted devices')),
+    stat('#/vms', vms.filter((v) => v.status === 'active').length, 'active VMs'),
+    stat('#/secrets', secrets.filter((s) => s.status === 'active').length, 'active secrets'),
+    stat('#/secrets', attention.length, 'secrets needing attention'),
+    stat('#/devices', devices.filter((d) => d.status === 'trusted').length, 'trusted devices')),
   h('div', { class: 'card' }, h('h2', {}, 'Expiring or due for rotation (14 days)'),
     table(['Secret', 'Expires', 'Rotation due'], attention.map((s) => [link(`#/secrets/${s.id}`, s.name),
-      s.expired ? badge('expired', 'bad') : fmt(s.expires_at), fmt(s.rotation_due_at)]), 'Nothing needs attention.')),
-  h('div', { class: 'card' }, h('h2', {}, 'Recent activity'),
-    table(['Time', 'Action', 'Result'], audit.events.map((e) => [fmt(e.ts), e.action, e.result]))));
+      s.expired ? badge('expired', 'bad') : fmt(s.expires_at), fmt(s.rotation_due_at)]), 'Nothing needs attention.')));
 }
 
 async function viewVms() {
@@ -341,17 +364,66 @@ async function viewSecret(id) {
       try { await api('DELETE', `/secrets/${id}`); location.hash = '#/secrets'; } catch (e) { msgBox.replaceChildren(note('error', errText(e))); } } }, 'Delete'))));
 }
 
+let codeTimer = null;
+function clearCode() {
+  if (codeTimer) { clearTimeout(codeTimer); codeTimer = null; }
+  const box = document.getElementById('code-box');
+  if (box) box.replaceChildren();
+}
+
+function addDeviceCard() {
+  const name = input({ id: 'dev-name', maxlength: 100, required: true, placeholder: 'e.g. Office laptop', autocomplete: 'off' });
+  const out = h('div'); const box = h('div', { id: 'code-box' });
+  function showCode(r) {
+    let code = r.enrollment_code; const stop = () => { code = null; clearCode(); };
+    out.replaceChildren();
+    box.replaceChildren(h('div', { class: 'reveal' }, h('strong', {}, `One-time enrollment code for "${r.name}"`), h('pre', {}, code),
+      h('p', { class: 'muted' }, 'Shown only now. Valid for 15 minutes, works once.'),
+      h('ol', { class: 'steps' },
+        h('li', {}, 'The new device needs its certificate installed first (see the deployment guide).'),
+        h('li', {}, 'On the new device open ', h('code', {}, `${location.origin}/ui/enroll.html`), ' and enter this code.'),
+        h('li', {}, 'Then sign in there. It appears below as trusted.')),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(code || ''); } catch (_) { /* ignore */ } } }, 'Copy code'),
+        h('button', { type: 'button', class: 'primary', onclick: async () => { stop(); await viewDevices(); } }, 'Done'))));
+    codeTimer = setTimeout(stop, 15 * 60 * 1000);
+  }
+  async function create() {
+    out.replaceChildren(); clearCode();
+    try { showCode(await api('POST', '/devices', { name: name.value.trim() })); }
+    catch (e) {
+      if (e.status === 403 && e.data && e.data.detail === 'step_up_required') return askPassword();
+      out.replaceChildren(note('error', errText(e)));
+    }
+  }
+  function askPassword() {
+    const pw = h('input', { type: 'password', autocomplete: 'current-password', required: true, id: 'dev-stepup' });
+    const form = h('form', { onsubmit: async (ev) => {
+      ev.preventDefault();
+      try { await api('POST', '/auth/step-up', { password: pw.value }); pw.value = ''; await create(); }
+      catch (e) { pw.value = ''; out.replaceChildren(form, note('error', e.status === 401 ? 'Wrong password.' : errText(e))); }
+    } }, h('label', { for: 'dev-stepup' }, 'Confirm your password to add a device'), pw,
+    h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'submit' }, 'Confirm')));
+    out.replaceChildren(form); pw.focus();
+  }
+  return h('div', { class: 'card' }, h('h2', {}, 'Add a device'),
+    h('p', { class: 'muted' }, 'Create a one-time code for a new trusted device. You can add as many devices as you need.'),
+    h('form', { onsubmit: (ev) => { ev.preventDefault(); create(); } },
+      h('div', { class: 'row' }, field('Device name', name, 'dev-name-field'),
+        h('button', { type: 'submit', class: 'primary' }, 'Create enrollment code'))), out, box);
+}
+
 async function viewDevices() {
+  clearCode();
   const list = await api('GET', '/devices'); const msgBox = h('div');
   layout('Devices', h('div', { class: 'card' }, table(['Name', 'Status', 'Registered', 'Last seen', ''], list.map((d) => [d.name,
     badge(d.status, d.status === 'trusted' ? 'ok' : d.status === 'revoked' ? 'bad' : 'warn'), fmt(d.registered_at), fmt(d.last_seen_at),
     d.status === 'revoked' ? '' : h('button', { class: 'danger', onclick: async () => {
-      if (!confirm(`Revoke "${d.name}"? It loses access immediately.`)) return;
-      try { await api('POST', `/devices/${d.id}/revoke`, { reason: 'revoked from the UI' }); await viewDevices(); } catch (e) { msgBox.replaceChildren(note('error', errText(e))); } } }, 'Revoke')])), msgBox),
-  h('div', { class: 'card' }, h('h2', {}, 'Add a device'),
-    h('p', {}, '1. On the server create a one-time code (valid 15 minutes): ', h('code', {}, 'python scripts/device_admin.py create-device "Laptop name"')),
-    h('p', {}, '2. On the new device, create its key and request (scripts/windows/new-device-request.ps1), sign it with your offline CA, and install the certificate.'),
-    h('p', {}, '3. From the new device open ', link('/ui/enroll.html', '/ui/enroll.html'), ' and enter the code.')));
+      const pending = d.status === 'pending';
+      if (!confirm(pending ? `Cancel the pending device "${d.name}"?` : `Revoke "${d.name}"? It loses access immediately.`)) return;
+      try { await api('POST', `/devices/${d.id}/revoke`, { reason: pending ? 'cancelled from the UI' : 'revoked from the UI' }); await viewDevices(); }
+      catch (e) { msgBox.replaceChildren(note('error', errText(e))); } } }, d.status === 'pending' ? 'Cancel' : 'Revoke')])), msgBox),
+  addDeviceCard());
 }
 
 async function viewAudit() {
@@ -379,6 +451,7 @@ const routes = [
 ];
 async function render() {
   clearReveal();
+  clearCode();
   const [path] = (location.hash || '#/').split('?');
   try {
     if (!state.user && path !== '#/login') {

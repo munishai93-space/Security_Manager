@@ -105,3 +105,12 @@ def test_html_has_no_inline_script_or_style(name):
     assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html)       # only external scripts
     assert not re.search(r"\sstyle\s*=", html) and not re.search(r"\son\w+\s*=", html)
     assert "http://" not in html and "https://" not in html            # no third-party resources
+
+
+def test_dashboard_has_no_recent_activity_and_theme_is_light_sidebar():
+    app_js = re.sub(r"/\*.*?\*/", "", JS["app.js"], flags=re.S)
+    css = (FRONT / "styles.css").read_text()
+    dashboard = app_js[app_js.index("async function viewDashboard"):app_js.index("async function viewVms")]
+    assert "Recent activity" not in dashboard and "/audit" not in dashboard  # that lives in the Audit log
+    assert "prefers-color-scheme: dark" not in css and "color-scheme: light" in css
+    assert ".sidebar" in css and "class: 'sidebar'" in app_js

@@ -1,11 +1,12 @@
+import re
 import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_user, get_db
+from app.api.deps import STEP_UP_WINDOW, current_session, current_user, get_db
 from app.core.clientip import client_ip
 from app.audit.service import AuditError, record_event
 from app.auth import ratelimit
@@ -17,6 +18,21 @@ router = APIRouter(prefix="/devices", tags=["devices"])
 
 class EnrollRequest(BaseModel):
     code: str = Field(min_length=16, max_length=64)
+
+
+_DEVICE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,99}$")
+
+
+class CreateDeviceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not _DEVICE_NAME.match(v):
+            raise ValueError("invalid device name")
+        return v
 
 
 class RevokeRequest(BaseModel):
@@ -55,6 +71,41 @@ def enroll(body: EnrollRequest, request: Request, db: Session = Depends(get_db))
         db.rollback()
         raise HTTPException(500, "Internal error")
     return {"status": "trusted", "device_id": str(dev.id)}
+
+
+@router.post("", status_code=201)
+def create_device(body: CreateDeviceRequest, request: Request, ctx=Depends(current_session),
+                  db: Session = Depends(get_db)):
+    """Add a device: creates a PENDING device and a one-time enrollment code (shown once, valid
+    15 minutes). Needs a recent password re-check, so a hijacked session cannot add devices.
+    The device still needs a certificate signed by the offline CA before the code does anything."""
+    session, user = ctx
+    now = datetime.now(timezone.utc)
+
+    def deny(status: int, detail: str):
+        try:
+            record_event(db, action="device_create", result="denied", user_id=user.id,
+                         device_id=request.state.device_id, source_ip=_ip(request))
+            db.commit()
+        except Exception:
+            db.rollback()
+        raise HTTPException(status, detail)
+
+    if session.step_up_at is None or now - session.step_up_at > STEP_UP_WINDOW:
+        deny(403, "step_up_required")
+    if service.count_pending(db, user.id) >= service.MAX_PENDING_DEVICES:
+        deny(409, "Too many pending devices; cancel some first")
+    try:
+        dev, code = service.create_pending_device(db, user.id, body.name, now)
+        record_event(db, action="device_create", result="success", user_id=user.id,
+                     device_id=request.state.device_id, resource_type="device",
+                     resource_id=str(dev.id), source_ip=_ip(request))
+        db.commit()
+    except AuditError:
+        db.rollback()
+        raise HTTPException(500, "Internal error")
+    return {"id": str(dev.id), "name": dev.name, "status": dev.status, "enrollment_code": code,
+            "expires_in_seconds": int(service.ENROLLMENT_TTL.total_seconds())}
 
 
 @router.get("")

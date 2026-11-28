@@ -42,7 +42,7 @@ Use `deploy/Caddyfile.example`. Set the same `PROXY_SHARED_SECRET` in Caddy's en
 
 ## 6. First user and first device
 ```bash
-sudo -u smapp env $(cat /etc/security-manager/app.env | xargs) PYTHONPATH=backend .venv/bin/python scripts/create_user.py you@example.com
+sudo -u smapp env $(cat /etc/security-manager/app.env | xargs) PYTHONPATH=backend .venv/bin/python scripts/create_user.py 'CORP\yourname'   # or you@company.com: any email or domain ID, no spaces
 sudo -u smapp env ... PYTHONPATH=backend .venv/bin/python scripts/device_admin.py create-device "My laptop"
 ```
 On the Windows laptop run `scripts/windows/new-device-request.ps1`, sign the `.csr` with `device_ca.sh sign` on your computer,
