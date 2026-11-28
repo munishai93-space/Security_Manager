@@ -41,6 +41,40 @@ then on the new device open `http://127.0.0.1:8081/ui/enroll.html`, enter the co
 Try: add a VM, change its IP with a reason, add a secret, click **Reveal** (it asks for your password and hides
 the value after 30 s), open the **Audit log**.
 
+## Try a second PHYSICAL device (phone or another PC on your network)
+This uses real mutual TLS, the same design as production, so it stays safe: a device can only connect if it
+holds a certificate that the trial CA signed. (Do **not** just open the port to your network without this:
+the plain stand-in proxy would make every device on your Wi-Fi look like your trusted laptop.)
+
+1. Stop `serve`, then start it in LAN mode:
+   ```
+   python scripts\dev_trial.py serve --lan
+   ```
+   It prints your LAN address, for example `https://192.168.1.25:8443/`. If Windows asks to allow Python through the
+   firewall, allow **Private networks** only. Use this only on a network you trust.
+2. In a second window (with `.venv` active) issue a certificate for the new device:
+   ```
+   python scripts\dev_trial.py device-cert "My phone"
+   ```
+   It creates a `.p12` file and prints a one-time import password. Copy the `.p12` and the trial CA file
+   (`.trial_ca\ca.crt`, path printed by `serve --lan`) to the device (USB cable, a private share).
+3. On the device, import them:
+   - **Windows PC:** double-click the `.p12` (Current User, enter the password); double-click `ca.crt` and install it into
+     *Trusted Root Certification Authorities*.
+   - **Android:** Settings > Security > Install a certificate: the CA first, then the `.p12`.
+   - **iPhone:** open both files and install the profiles, then Settings > General > About > Certificate Trust Settings
+     and enable the trial CA.
+4. In the app on your laptop go to **Devices > Add a device**, name it, confirm your password, and copy the code.
+5. On the new device open `https://<your LAN address>:8443/ui/enroll.html` (pick the imported certificate if the
+   browser asks), enter the code, then open `https://<your LAN address>:8443/` and sign in.
+6. The new device appears as **trusted** under Devices. A device without a certificate cannot connect at all, and one
+   with a certificate that is not enrolled only sees the enrollment page.
+
+Notes: if your PC's address changes (another Wi-Fi) just restart `serve --lan`; it issues a new server certificate.
+The trial CA key lives unprotected in `.trial_ca\` (git-ignored): treat that folder as private and delete it when you finish
+(`rmdir /s .trial_ca`). In production the CA key stays offline (docs/DEPLOYMENT.md). Delete each `.p12` from shared places
+once the device has it. Tested here with real certificates and a real browser; **not tested on a phone or Windows**.
+
 ## Next time
 Open a new window, `cd` into the folder, activate `.venv`, then just `python scripts\dev_trial.py serve`.
 The private database starts by itself. `python scripts\dev_trial.py stop` shuts it down.
@@ -51,6 +85,8 @@ python scripts\dev_trial.py demo             # scripted walk through every secur
 python scripts\dev_trial.py demo --lockout   # also triggers the failed-login lockout (then run: reset)
 python scripts\dev_trial.py audit            # the audit log; never contains secrets
 python scripts\dev_trial.py reset            # clear lockouts, sessions, pending + extra trial devices
+python scripts\dev_trial.py serve --lan      # also allow certificate-holding devices on your network (see above)
+python scripts\dev_trial.py device-cert "Phone"   # issue a certificate file for another device
 ```
 
 ## If something fails

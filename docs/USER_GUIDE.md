@@ -74,6 +74,7 @@ The **Versions** table keeps the history (v1, v2, ...); only the newest is curre
      `<your address>/ui/enroll.html`, enter the code, then sign in there.
   5. Back here click **Done**. The device now shows as **trusted**.
   Repeat for each device. Up to 10 devices can be pending at once.
+  (Trial on a real second device such as a phone: see "Try a second PHYSICAL device" in `docs/LOCAL_TRIAL.md`.)
 - **Cancel** a pending device (never enrolled) or **Revoke** a trusted one: the button next to it, then confirm.
   Revoking blocks the device at once and ends its sessions. After revoking a lost device, rotate any secret it could have revealed.
 - Why a certificate too? The code only proves *you* approved the device; the certificate (made on the device, signed by

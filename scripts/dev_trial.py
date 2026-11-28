@@ -2,6 +2,8 @@
 
     python scripts/dev_trial.py setup     # create trial DB/roles/key, migrate, add fake user + device
     python scripts/dev_trial.py serve     # run the app (+ browser stand-in proxy) -> http://127.0.0.1:8080
+    python scripts/dev_trial.py serve --lan             # ALSO open real mutual-TLS access for other devices on your network
+    python scripts/dev_trial.py device-cert "Phone"      # issue a certificate file (.p12) for another physical device
     python scripts/dev_trial.py demo      # walk through the security rules against the running app
     python scripts/dev_trial.py demo --lockout   # also trigger the failed-login lockout
     python scripts/dev_trial.py audit     # show the latest audit events
@@ -284,14 +286,14 @@ def user_cmd(default: bool) -> int:
     return 0
 
 
-def _stand_in_proxy(port: int = 8080, fingerprint: str = LAPTOP_FP, block: bool = True):
-    """TRIAL ONLY. Plays the part of the real reverse proxy for a browser: forwards
-    http://127.0.0.1:<port> to the app and adds the trusted-device headers of ONE device."""
+def _proxy_handler(get_fingerprint):
+    """Request handler that plays the real reverse proxy: forwards to the app and adds the
+    trusted-device headers. `get_fingerprint(handler)` says which device this connection is."""
     import http.server
     import httpx
 
     drop = {"host", "content-length", "connection", "x-proxy-auth", "x-client-cert-fingerprint",
-            "accept-encoding"}
+            "x-forwarded-for", "accept-encoding"}
     client = httpx.Client(base_url=BASE, timeout=30, trust_env=False)
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -300,7 +302,8 @@ def _stand_in_proxy(port: int = 8080, fingerprint: str = LAPTOP_FP, block: bool 
             body = self.rfile.read(n) if n else None
             headers = {k: v for k, v in self.headers.items() if k.lower() not in drop}
             headers.update({"host": self.headers.get("host", ""), "x-proxy-auth": PROXY_SECRET,
-                            "x-client-cert-fingerprint": fingerprint})
+                            "x-client-cert-fingerprint": get_fingerprint(self),
+                            "x-forwarded-for": self.client_address[0]})
             try:
                 r = client.request(self.command, self.path, content=body, headers=headers)
             except httpx.TransportError:
@@ -324,13 +327,56 @@ def _stand_in_proxy(port: int = 8080, fingerprint: str = LAPTOP_FP, block: bool 
         def log_message(self, *args):  # keep the console quiet
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return Handler
+
+
+def _stand_in_proxy(port: int = 8080, fingerprint: str = LAPTOP_FP, block: bool = True):
+    """TRIAL ONLY, this computer only (127.0.0.1): acts as ONE fixed device for the browser."""
+    import http.server
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port),
+                                             _proxy_handler(lambda _h: fingerprint))
     if block:
         server.serve_forever()
     else:
         import threading
         threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
+
+
+CA_DIR = HOME / ".trial_ca"                       # trial CA + device certificates (git-ignored)
+LAN_PORT = int(os.environ.get("TRIAL_LAN_PORT", "8443"))
+
+
+def _start_lan() -> None:
+    """Real mutual TLS on the local network: only devices holding a certificate from the trial CA connect."""
+    import trial_lan
+    names = trial_lan.lan_names(os.environ.get("TRIAL_LAN_NAMES", ""))
+    ctx = trial_lan.make_ssl_context(CA_DIR, names)
+    trial_lan.serve_lan(ctx, "0.0.0.0", LAN_PORT, _proxy_handler)
+    host = next((n for n in names if n.count(".") == 3 and not n.startswith("127.")), names[-1])
+    print(f"\nLAN mode (mutual TLS): other devices on your network use  https://{host}:{LAN_PORT}/")
+    print("  - Each device needs its own certificate:  python scripts\\dev_trial.py device-cert \"Phone\"")
+    print(f"  - Each device should trust the trial CA file:  {CA_DIR / 'ca.crt'}  (or click through the browser warning)")
+    print("  - Then: Devices > Add a device in the app, and on the new device open  https://%s:%s/ui/enroll.html" % (host, LAN_PORT))
+    print("  - Windows may ask to allow Python through the firewall: allow PRIVATE networks only.")
+    print("  - Only use this on a network you trust. Without a certificate from the trial CA nothing connects.")
+
+
+def device_cert_cmd(name: str) -> int:
+    import trial_lan
+    if not name:
+        print('usage: python scripts\\dev_trial.py device-cert "Phone"')
+        return 2
+    p12, password, fp = trial_lan.issue_device_cert(CA_DIR, name)
+    print(f"Certificate file for \"{name}\":\n   {p12}")
+    print(f"Import password (shown once, type it when importing):\n   {password}")
+    print(f"Fingerprint: {fp}")
+    print("Next: copy that .p12 file to the device (USB, AirDrop, a private share) and import it, and install the CA file:")
+    print(f"   {CA_DIR / 'ca.crt'}")
+    print("  Windows: double-click the .p12 (Current User) and the .crt (install into Trusted Root Certification Authorities).")
+    print("  Android: Settings > Security > Install a certificate (CA, then user/VPN & apps). iPhone: install both as profiles, then enable the CA in Settings > General > About > Certificate Trust Settings.")
+    print("Delete the .p12 from shared places when the device has it. Anyone with the file + password could pose as that device.")
+    return 0
 
 
 def _preflight() -> bool:
@@ -352,7 +398,7 @@ def _preflight() -> bool:
     return True
 
 
-def serve() -> int:
+def serve(lan: bool = False) -> int:
     import time
     import httpx
     _env()
@@ -385,6 +431,8 @@ def serve() -> int:
         print("Extra trial devices (not trusted until you add and enroll them under Devices):")
         for n, (port, _fp) in enumerate(EXTRA_DEVICES, start=2):
             print(f"   device {n}: http://127.0.0.1:{port}/ui/enroll.html")
+        if lan:
+            _start_lan()
         try:
             _stand_in_proxy()
         except KeyboardInterrupt:
@@ -559,5 +607,5 @@ if __name__ == "__main__":
         sys.exit(1)
     if cmd in ("setup", "serve", "demo", "reset", "audit", "user") and not _ensure_pg():
         sys.exit(1)
-    sys.exit({"setup": setup, "serve": serve, "reset": reset, "audit": audit, "stop": stop, "user": lambda: user_cmd("--default" in sys.argv),
+    sys.exit({"setup": setup, "serve": lambda: serve("--lan" in sys.argv), "device-cert": lambda: device_cert_cmd(" ".join(a for a in sys.argv[2:] if not a.startswith("--"))), "reset": reset, "audit": audit, "stop": stop, "user": lambda: user_cmd("--default" in sys.argv),
               "demo": lambda: demo("--lockout" in sys.argv)}.get(cmd, lambda: print(__doc__) or 2)())

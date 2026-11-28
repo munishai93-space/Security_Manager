@@ -30,3 +30,4 @@ backups/
 .trial_keys/
 .trial_pg/
 .trial_pg_pw.tmp
+.trial_ca/
