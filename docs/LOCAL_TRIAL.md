@@ -1,73 +1,55 @@
-# Local trial guide (Windows, PowerShell)
+# Local trial guide (Windows)
 
-Try the app on your own computer, with **fake data only**. You can use the real screens in a browser
-(through a small stand-in for the proxy) and run a scripted demo of the security rules.
-*Written for Windows; the helper was tested on Linux only. Tell us if a step fails.*
+Try the real app on your own computer, with **fake data only**. No passwords from you, no admin
+rights, nothing changed in any PostgreSQL you may have installed.
 
-## 1. Install once
-- **Python 3.12 or newer**: python.org (tick "Add python.exe to PATH").
-- **Git**: git-scm.com.
-- **PostgreSQL 16**: postgresql.org. Remember the password you set for the `postgres` user.
+## What you need (once)
+- **Python 3.12+** (python.org, tick "Add python.exe to PATH") and **Git**.
+- **PostgreSQL 16** installed with the defaults (postgresql.org). The trial only borrows its programs
+  (`initdb`, `pg_ctl`) to create its *own private database* in the project folder (port 5544).
+  You do not need to know or set the password of the installed one.
 
-## 2. Get the code
-```powershell
+## Steps (Command Prompt or PowerShell, normal window, NOT "Run as administrator")
+```
 git clone -b claude/happy-clarke-ing421 https://github.com/munishai93-space/Security_Manager
 cd Security_Manager
 python -m venv .venv
-.venv\Scripts\Activate.ps1
+.venv\Scripts\activate.bat          (PowerShell: .venv\Scripts\Activate.ps1)
 pip install -e ".[dev]"
+python scripts\dev_trial.py setup
+python scripts\dev_trial.py serve
 ```
-If PowerShell blocks the activate script, run `Set-ExecutionPolicy -Scope Process RemoteSigned` and retry.
+Run the lines **one at a time**. Your prompt starts with `(.venv)` once the environment is active, and you must
+activate it again in every new window. When `serve` prints `Browser stand-in proxy: open http://127.0.0.1:8080/`,
+open **http://127.0.0.1:8080/** and sign in with `trial@example.com` / `Trial-Fake-Passw0rd!` (fake, trial only).
+Leave that window open while you use the app (Ctrl+C stops it).
 
-## 3. Create the trial database (once)
-Use your own PostgreSQL admin password. It is read from your shell and never stored:
-```powershell
-$env:PGPASSWORD = "your-postgres-admin-password"
-python scripts/dev_trial.py setup
-Remove-Item Env:PGPASSWORD
+Try: add a VM, change its IP with a reason, add a secret, click **Reveal** (it asks for your password and hides
+the value after 30 s), open the **Audit log**.
+
+## Next time
+Open a new window, `cd` into the folder, activate `.venv`, then just `python scripts\dev_trial.py serve`.
+The private database starts by itself. `python scripts\dev_trial.py stop` shuts it down.
+
+## Other commands
 ```
-This creates a separate `security_manager_trial` database, two limited roles, one fake user
-(`trial@example.com` / `Trial-Fake-Passw0rd!`) and one fake trusted "laptop".
-
-## 4. Start the app (window 1, leave it open)
-```powershell
-python scripts/dev_trial.py serve
-```
-Then open **http://127.0.0.1:8080/** in your browser and sign in with the fake login printed in the window
-(`trial@example.com` / `Trial-Fake-Passw0rd!`). The helper plays the part of the real proxy and adds the
-trusted-device headers for you. Try: add a VM, change its IP, add a secret, click Reveal (it asks for your password and
-hides the value after 30 s), open the Audit log.
-
-## 5. Watch the rules work (window 2)
-Open a second PowerShell, `cd` into the folder, activate `.venv` again, then:
-```powershell
-python scripts/dev_trial.py demo
-```
-You'll see `[OK]` lines for: unknown devices denied, wrong password vs unknown user giving the
-same answer, login, cookie flags, a stolen cookie failing on another device, logout, and enrolling
-a new device with a one-time code.
-
-More commands:
-```powershell
-python scripts/dev_trial.py demo --lockout   # also triggers the failed-login lockout (429)
-python scripts/dev_trial.py audit            # the audit log: what happened, never any passwords
-python scripts/dev_trial.py reset            # clears lockouts/sessions so you can try again
+python scripts\dev_trial.py demo             # scripted walk through every security rule (prints [OK] lines)
+python scripts\dev_trial.py demo --lockout   # also triggers the failed-login lockout (then run: reset)
+python scripts\dev_trial.py audit            # the audit log; never contains secrets
+python scripts\dev_trial.py reset            # clear lockouts and sessions
 ```
 
-## 6. Run the automated tests (optional)
-```powershell
-$env:TEST_DATABASE_URL = "postgresql+psycopg://sm_app:<app-pw>@localhost/security_manager_test"
-$env:TEST_MIGRATION_DATABASE_URL = "postgresql+psycopg://sm_migrator:<mig-pw>@localhost/security_manager_test"
-pytest
-```
-These need a `*_test` database created with the roles in `scripts/dev_db_setup.sh`; skip this on a first try.
+## If something fails
+| Message | Fix |
+|---|---|
+| `required Python packages are missing` | Activate `.venv` (prompt must start with `(.venv)`), then `pip install -e ".[dev]"` |
+| `could not find PostgreSQL's programs` | Install PostgreSQL 16, or `set "PG_BIN=C:\Program Files\PostgreSQL\16\bin"` |
+| `initdb failed ... administrative` | Use a normal window, not "Run as administrator" |
+| `port 5544 busy` | `set TRIAL_PG_PORT=5545`, then `setup` again |
+| `app exited during startup` | Close other copies of the helper (port 8000), read the error just above |
+| `ACCESS DENIED` in the browser | You opened port 8000. Use **http://127.0.0.1:8080/** |
 
-## What this does NOT cover yet
-- Real device certificates: the helper plays the part of the proxy by adding the two headers
-  (`X-Proxy-Auth`, `X-Client-Cert-Fingerprint`) and a throwaway encryption key in `.trial_keys/` (git-ignored). The real proxy, the CA and the Windows TPM
-  scripts are in `deploy/` and `scripts/windows/` and still need a real-server test.
-- Anything on a real server (proxy, certificates, systemd): see `docs/DEPLOYMENT.md`.
-
-## Safety
-Trial values are fake and public on purpose. Never reuse these passwords or store real
-credentials in this setup: login is password-only until MFA is added.
+## What this does NOT cover
+Real device certificates, a real reverse proxy and anything on a real server: see `docs/DEPLOYMENT.md`.
+The helper plays the proxy (adds the trusted-device headers) and uses a throwaway key in `.trial_keys/`.
+Never reuse the trial passwords or store real credentials here: login is password-only until MFA is added.

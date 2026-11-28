@@ -28,3 +28,5 @@ backups/
 *.cer
 *.pfx
 .trial_keys/
+.trial_pg/
+.trial_pg_pw.tmp

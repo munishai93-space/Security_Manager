@@ -6,12 +6,17 @@
     python scripts/dev_trial.py demo --lockout   # also trigger the failed-login lockout
     python scripts/dev_trial.py audit     # show the latest audit events
     python scripts/dev_trial.py reset     # clear lockouts and sessions
+    python scripts/dev_trial.py stop      # stop the private trial database
 
-`setup` needs the local PostgreSQL admin login: set PGPASSWORD (and optionally
-PGUSER, default "postgres") in your shell first. It is never stored or printed.
+The helper runs its OWN private PostgreSQL (data in .trial_pg/, port 5544, fake trial-only
+password) using the PostgreSQL programs you already have installed. It needs no admin rights,
+no passwords from you, and never touches an installed PostgreSQL service.
+Advanced: set TRIAL_PG_PORT (and PGPASSWORD) to use an existing PostgreSQL server instead.
 """
+import glob
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -24,7 +29,11 @@ sys.path.insert(0, str(ROOT / "backend"))
 DB = "security_manager_trial"
 MIG_ROLE, APP_ROLE = "sm_trial_migrator", "sm_trial_app"
 MIG_PW, APP_PW = "trial-fake-migrator-pw", "trial-fake-app-pw"
-PGHOST, PGPORT = "127.0.0.1", os.environ.get("PGPORT", "5432")
+HOME = Path(os.environ.get("TRIAL_HOME", ROOT))          # where trial-only files live (git-ignored)
+PG_DIR = HOME / ".trial_pg"                               # private trial database files
+EXTERNAL_PG = "TRIAL_PG_PORT" in os.environ                # advanced: use an existing server
+PG_ADMIN_PW = "trial-fake-pg-admin-pw"                     # private trial cluster only (fake)
+PGHOST, PGPORT = "127.0.0.1", os.environ.get("TRIAL_PG_PORT", "5544")
 MIG_URL = f"postgresql+psycopg://{MIG_ROLE}:{MIG_PW}@{PGHOST}:{PGPORT}/{DB}?connect_timeout=10"
 APP_URL = f"postgresql+psycopg://{APP_ROLE}:{APP_PW}@{PGHOST}:{PGPORT}/{DB}?connect_timeout=10"
 PROXY_SECRET = "trial-only-fake-proxy-secret"
@@ -34,12 +43,12 @@ STRANGER_FP = hashlib.sha256(b"trial-stranger").hexdigest()
 BASE = "http://127.0.0.1:8000"
 
 
-KEYRING = ROOT / ".trial_keys"  # git-ignored, trial-only key
+KEYRING = HOME / ".trial_keys"  # git-ignored, trial-only key
 
 
 def _ensure_trial_key() -> None:
     import base64
-    KEYRING.mkdir(exist_ok=True)
+    KEYRING.mkdir(parents=True, exist_ok=True)
     key = KEYRING / "trial.key"
     if not key.exists():
         fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -60,11 +69,102 @@ def _say(msg: str) -> None:
     print(msg, flush=True)
 
 
+def _exe(bindir: Path, name: str) -> str:
+    return str(bindir / (name + (".exe" if os.name == "nt" else "")))
+
+
+def _find_pg_bin() -> Path | None:
+    """Locate PostgreSQL's programs (initdb, pg_ctl) from an existing installation."""
+    if os.environ.get("PG_BIN"):
+        return Path(os.environ["PG_BIN"])
+    found = shutil.which("pg_ctl")
+    if found:
+        return Path(found).parent
+    exe = "pg_ctl.exe" if os.name == "nt" else "pg_ctl"
+    patterns = (["C:/Program Files/PostgreSQL/*/bin/", "C:/Program Files (x86)/PostgreSQL/*/bin/"]
+                if os.name == "nt" else ["/usr/lib/postgresql/*/bin/", "/usr/local/pgsql/bin/",
+                                         "/opt/homebrew/opt/postgresql*/bin/"])
+    hits = sorted((h for pat in patterns for h in glob.glob(pat + exe)),
+                  key=lambda x: [int(n) if n.isdigit() else 0 for n in __import__("re").findall(r"\d+", x)])
+    return Path(hits[-1]).parent if hits else None
+
+
+def _admin_kwargs(dbname: str = "postgres") -> dict:
+    kw = dict(host=PGHOST, port=PGPORT, dbname=dbname, autocommit=True, connect_timeout=10,
+              user=os.environ.get("PGUSER", "postgres"))
+    if not EXTERNAL_PG:
+        kw["password"] = PG_ADMIN_PW
+    return kw
+
+
+def _pg_running() -> bool:
+    import psycopg
+    try:
+        psycopg.connect(**{**_admin_kwargs(), "connect_timeout": 2}).close()
+        return True
+    except psycopg.Error:
+        return False
+
+
+def _ensure_pg() -> bool:
+    """Create (first run) and start the private trial PostgreSQL. No admin rights needed."""
+    if EXTERNAL_PG or _pg_running():
+        return True
+    bindir = _find_pg_bin()
+    if bindir is None or not Path(_exe(bindir, "initdb")).exists():
+        _say("ERROR: could not find PostgreSQL's programs (initdb / pg_ctl) on this computer.")
+        _say("  Install PostgreSQL 16 from postgresql.org (defaults are fine), or set PG_BIN to its 'bin' folder, e.g.")
+        _say('    set "PG_BIN=C:\\Program Files\\PostgreSQL\\16\\bin"')
+        return False
+    if not (PG_DIR / "PG_VERSION").exists():
+        _say("First run: creating a private trial database in %s (no admin rights, no passwords needed)..." % PG_DIR)
+        HOME.mkdir(parents=True, exist_ok=True)
+        pwfile = HOME / ".trial_pg_pw.tmp"
+        pwfile.write_text(PG_ADMIN_PW)
+        try:
+            r = subprocess.run([_exe(bindir, "initdb"), "-D", str(PG_DIR), "-U", "postgres", "-A",
+                                "scram-sha-256", "--pwfile", str(pwfile), "-E", "UTF8", "--locale=C"],
+                               capture_output=True, text=True, timeout=300)
+        finally:
+            pwfile.unlink(missing_ok=True)
+        if r.returncode != 0:
+            _say("ERROR: initdb failed:\n" + (r.stderr or r.stdout).strip()[-600:])
+            if "administrative" in (r.stderr + r.stdout).lower():
+                _say("  -> Use a NORMAL Command Prompt (not 'Run as administrator'); PostgreSQL refuses to run with admin rights.")
+            shutil.rmtree(PG_DIR, ignore_errors=True)
+            return False
+    _say(f"Starting the private trial database on port {PGPORT}...")
+    subprocess.run([_exe(bindir, "pg_ctl"), "-D", str(PG_DIR), "-o",
+                    f"-p {PGPORT} -c listen_addresses=127.0.0.1"
+                    + ("" if os.name == "nt" else " -c unix_socket_directories="),  # TCP only
+                    "-l", str(PG_DIR / "server.log"),
+                    "-w", "-t", "60", "start"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   timeout=120)
+    if _pg_running():
+        return True
+    _say(f"ERROR: the private trial database did not start (port {PGPORT} busy?). Last log lines:")
+    log = PG_DIR / "server.log"
+    if log.exists():
+        _say("  " + "\n  ".join(log.read_text(errors="replace").strip().splitlines()[-6:]))
+    _say("  If another program uses port %s, pick a free one:  set TRIAL_PG_PORT=5545  (then use 'setup' again)." % PGPORT)
+    return False
+
+
+def stop() -> int:
+    bindir = _find_pg_bin()
+    if EXTERNAL_PG or bindir is None or not (PG_DIR / "PG_VERSION").exists():
+        print("Nothing to stop.")
+        return 0
+    subprocess.run([_exe(bindir, "pg_ctl"), "-D", str(PG_DIR), "-m", "fast", "stop"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    print("Private trial database stopped. It starts again automatically with 'serve'.")
+    return 0
+
+
 def _db_help(e: Exception) -> int:
-    _say("\nERROR: could not talk to PostgreSQL at %s port %s." % (PGHOST, PGPORT))
-    _say("  - Is the PostgreSQL service running? (Windows Services -> postgresql-x64-16 -> Running)")
-    _say("  - Is the admin password right?  In cmd:  set PGPASSWORD=your-password")
-    _say("  - Different port? In cmd:  set PGPORT=5433   (check with:  netstat -ano | findstr LISTENING | findstr 543)")
+    _say("\nERROR: could not talk to the trial database at %s port %s." % (PGHOST, PGPORT))
+    _say("  - Run the command again; the helper starts its private database automatically.")
+    _say("  - If it keeps failing, send me the technical detail below.")
     _say("  - Technical detail: " + type(e).__name__ + ": " + str(e).strip().splitlines()[0][:200])
     return 1
 
@@ -77,11 +177,9 @@ def setup() -> int:
 
     _env()
     _ensure_trial_key()
-    admin_user = os.environ.get("PGUSER", "postgres")
     try:
-        _say(f"1/4 Connecting to PostgreSQL as '{admin_user}' on {PGHOST}:{PGPORT} (gives up after 10 s)...")
-        admin = psycopg.connect(host=PGHOST, port=PGPORT, dbname="postgres", user=admin_user,
-                                autocommit=True, connect_timeout=10)
+        _say(f"1/4 Connecting to the trial database on {PGHOST}:{PGPORT} (gives up after 10 s)...")
+        admin = psycopg.connect(**_admin_kwargs())
         _say("2/4 Creating the trial roles and database...")
         with admin.cursor() as cur:
             for role, pw, extra in ((MIG_ROLE, MIG_PW, ""), (APP_ROLE, APP_PW,
@@ -95,8 +193,7 @@ def setup() -> int:
                 cur.execute(sql.SQL("CREATE DATABASE {} OWNER {}")
                             .format(sql.Identifier(DB), sql.Identifier(MIG_ROLE)))
         admin.close()
-        with psycopg.connect(host=PGHOST, port=PGPORT, dbname=DB, user=admin_user,
-                             autocommit=True, connect_timeout=10) as c:
+        with psycopg.connect(**_admin_kwargs(DB)) as c:
             c.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
             c.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(sql.Identifier(APP_ROLE)))
             c.execute(sql.SQL("GRANT ALL ON SCHEMA public TO {}").format(sql.Identifier(MIG_ROLE)))
@@ -136,7 +233,7 @@ def _stand_in_proxy() -> None:
 
     drop = {"host", "content-length", "connection", "x-proxy-auth", "x-client-cert-fingerprint",
             "accept-encoding"}
-    client = httpx.Client(base_url=BASE, timeout=30)
+    client = httpx.Client(base_url=BASE, timeout=30, trust_env=False)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def _forward(self):
@@ -182,8 +279,7 @@ def _preflight() -> bool:
                                                  Device.status == "trusted")).first() is not None
     except Exception as e:
         print("ERROR: cannot use the trial database (%s)." % type(e).__name__)
-        print("  1) Make sure PostgreSQL is running.   2) Run:  set PGPASSWORD=<your postgres password>")
-        print("  3) Run:  python scripts\\dev_trial.py setup      4) Then run 'serve' again.")
+        print("  Run:  python scripts\\dev_trial.py setup      then run 'serve' again.")
         return False
     if not ok:
         print("ERROR: the trusted trial device is missing. Run:  python scripts\\dev_trial.py setup")
@@ -192,39 +288,41 @@ def _preflight() -> bool:
 
 
 def serve() -> int:
+    import time
+    import httpx
     _env()
     if not _preflight():
         return 1
     app = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--app-dir",
                             str(ROOT / "backend"), "--host", "127.0.0.1", "--port", "8000"])
-    import time
-    import httpx
-    for _ in range(60):  # wait up to ~30 s for the app to answer
-        if app.poll() is not None:
-            print("\nERROR: the app exited during startup (exit code %s)." % app.returncode)
-            print("Read the error printed just above this message; that is the real cause.")
-            print("Common causes: port 8000 is already in use (close other copies of this helper), setup was not run, PostgreSQL is not running, or the pip install did not finish.")
+    try:  # whatever happens below, never leave the app running in the background
+        for _ in range(60):  # wait up to ~30 s for the app to answer
+            if app.poll() is not None:
+                print("\nERROR: the app exited during startup (exit code %s)." % app.returncode)
+                print("Read the error printed just above this message; that is the real cause.")
+                print("Common causes: port 8000 is already in use (close other copies of this helper), "
+                      "or the pip install did not finish.")
+                return 1
+            try:
+                if httpx.get(f"{BASE}/health", timeout=1, trust_env=False).status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+            time.sleep(0.5)
+        else:
+            print("ERROR: the app did not become ready in 30 seconds.")
             return 1
+        print("App on http://127.0.0.1:8000 (API, device headers required)")
+        print("Browser stand-in proxy: open  http://127.0.0.1:8080/   (Ctrl+C to stop both)")
+        print(f"Sign in with {EMAIL} / {PASSWORD}   (fake, trial only)")
         try:
-            if httpx.get(f"{BASE}/health", timeout=1).status_code == 200:
-                break
-        except httpx.TransportError:
+            _stand_in_proxy()
+        except KeyboardInterrupt:
             pass
-        time.sleep(0.5)
-    else:
-        print("ERROR: the app did not become ready in 30 seconds.")
-        app.terminate()
-        return 1
-    print("App on http://127.0.0.1:8000 (API, device headers required)")
-    print("Browser stand-in proxy: open  http://127.0.0.1:8080/   (Ctrl+C to stop both)")
-    print(f"Sign in with {EMAIL} / {PASSWORD}   (fake, trial only)")
-    try:
-        _stand_in_proxy()
-    except KeyboardInterrupt:
-        pass
+        return 0
     finally:
-        app.terminate()
-    return 0
+        if app.poll() is None:
+            app.terminate()
 
 
 def demo(lockout: bool) -> int:
@@ -245,7 +343,7 @@ def demo(lockout: bool) -> int:
         ok &= good
         print(f"  [{'OK' if good else 'FAIL'}] {title}: HTTP {got}" + (f"  ({note})" if note else ""))
 
-    with httpx.Client(base_url=BASE, timeout=10) as c:
+    with httpx.Client(base_url=BASE, timeout=10, trust_env=False) as c:
         print("1. Device rules")
         check("health check is open", c.get("/health").status_code, 200)
         check("no device identity -> denied", c.get("/auth/me").status_code, 403)
@@ -376,5 +474,7 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd in ("setup", "serve", "demo", "reset", "audit") and not _check_deps():
         sys.exit(1)
-    sys.exit({"setup": setup, "serve": serve, "reset": reset, "audit": audit,
+    if cmd in ("setup", "serve", "demo", "reset", "audit") and not _ensure_pg():
+        sys.exit(1)
+    sys.exit({"setup": setup, "serve": serve, "reset": reset, "audit": audit, "stop": stop,
               "demo": lambda: demo("--lockout" in sys.argv)}.get(cmd, lambda: print(__doc__) or 2)())
