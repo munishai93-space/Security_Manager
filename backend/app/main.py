@@ -93,7 +93,11 @@ def _device_gate(request: Request) -> JSONResponse | None:
                 return _deny(request, "unregistered_or_revoked")
             db.commit()
             request.state.device_id = device.id
-    except Exception:
+    except Exception as exc:
+        # Fail closed. The real reason goes to the server log only (never to the client).
+        logging.getLogger(__name__).error(
+            "device check failed (%s). Is the database running and set up? Trial users: run "
+            "'python scripts/dev_trial.py setup'.", type(exc).__name__)
         return JSONResponse(_DENIED, status_code=403)
     return None
 

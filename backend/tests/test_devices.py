@@ -248,3 +248,17 @@ def test_forwarded_header_ignored_without_proxy_secret(world, db):
     row = db.execute(select(AuditEvent).where(AuditEvent.action == "device_access")
                      .order_by(AuditEvent.id.desc()).limit(1)).scalar_one()
     assert row.source_ip == "testclient"  # spoofed header not trusted
+
+
+def test_db_failure_fails_closed_and_logs_reason_without_leaking(world, monkeypatch, caplog):
+    import app.main as main
+
+    def boom():
+        raise RuntimeError("db password=FAKE-NOT-A-REAL-SECRET-123 unreachable")
+
+    monkeypatch.setattr(main, "_factory", boom)
+    r = make_client(FP_A).get("/auth/me")
+    assert r.status_code == 403 and r.json() == {"detail": "ACCESS DENIED"}
+    assert "FAKE-NOT-A-REAL-SECRET-123" not in r.text           # nothing leaks to the client
+    assert "device check failed (RuntimeError)" in caplog.text    # reason is logged...
+    assert "FAKE-NOT-A-REAL-SECRET-123" not in caplog.text        # ...without the details

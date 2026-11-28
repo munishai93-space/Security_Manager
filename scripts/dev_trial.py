@@ -171,8 +171,30 @@ def _stand_in_proxy() -> None:
     http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
 
 
+def _preflight() -> bool:
+    """Refuse to start if the trial database or the trusted trial device is missing."""
+    from sqlalchemy import select
+    from app.db.models import Device
+    from app.db.session import make_engine, make_session_factory
+    try:
+        with make_session_factory(make_engine())() as db:
+            ok = db.execute(select(Device).where(Device.cert_fingerprint == LAPTOP_FP,
+                                                 Device.status == "trusted")).first() is not None
+    except Exception as e:
+        print("ERROR: cannot use the trial database (%s)." % type(e).__name__)
+        print("  1) Make sure PostgreSQL is running.   2) Run:  set PGPASSWORD=<your postgres password>")
+        print("  3) Run:  python scripts\\dev_trial.py setup      4) Then run 'serve' again.")
+        return False
+    if not ok:
+        print("ERROR: the trusted trial device is missing. Run:  python scripts\\dev_trial.py setup")
+        return False
+    return True
+
+
 def serve() -> int:
     _env()
+    if not _preflight():
+        return 1
     app = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--app-dir",
                             str(ROOT / "backend"), "--host", "127.0.0.1", "--port", "8000"])
     import time
